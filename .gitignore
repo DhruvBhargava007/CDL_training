@@ -1,0 +1,11 @@
+.venv/
+plugin/build/
+__pycache__/
+.DS_Store
+data/*
+!data/README.md
+**/build/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+*.json.tmp

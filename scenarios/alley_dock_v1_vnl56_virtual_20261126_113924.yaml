@@ -1,0 +1,117 @@
+# Virtual scenario derived from alley_dock_v1_vnl56 by deploy.virtual. Do not edit geometry here: edit the base spec and re-anchor.
+name: alley_dock_v1_vnl56_virtual_20261126_113924
+version: 3
+status: virtual
+world_origin:
+  x: 1746.2238927648066
+  z: 2369.7147839065656
+  yaw: 1.2379820396153107
+rig:
+  tractor:
+    L1: 5.633
+    hitch_offset: 0.272
+    front_overhang: 1.4
+    rear_overhang: 1.0
+    width: 2.6
+  trailer:
+    L2: 11.065
+    front_overhang: 0.9
+    rear_overhang: 3.05
+    width: 2.6
+  max_steer: 0.698
+yard:
+  polygon:
+  - - -25
+    - -20
+  - - 50
+    - -20
+  - - 50
+    - 40
+  - - -25
+    - 40
+box:
+  opening_center:
+  - 0
+  - 0
+  into_yaw: 0.0
+  width: 3.7
+  depth: 18.0
+cones:
+  radius: 0.2
+  positions:
+  - - -1.85
+    - 0
+  - - 1.85
+    - 0
+  - - -1.85
+    - -6
+  - - 1.85
+    - -6
+  - - -1.85
+    - -12
+  - - 1.85
+    - -12
+  - - -1.85
+    - -18
+  - - 1.85
+    - -18
+start:
+  tractor_rear_axle:
+  - 32.0
+  - 21.0
+  tractor_yaw: -1.5707963267948966
+  hitch: -0.00510266000000037
+checkpoints:
+  C0:
+    type: start
+  C1:
+    type: trailer_swing
+    min_yaw_change: 0.7853981633974483
+  C2:
+    type: trailer_rear_in_box
+    min_depth: 0.5
+  C3:
+    type: final_stop
+    min_depth: 16.5
+    max_lateral: 0.25
+    max_heading: 0.0873
+    max_speed: 0.05
+    hold_s: 1.0
+failure:
+  max_hitch: 1.0471975511965976
+  time_limit_s: 300.0
+penalties:
+  pullup: 1
+  encroachment: 1
+  jackknife: 1
+  final_lateral_per_m: 2.0
+  final_heading_per_rad: 5.0
+rescue:
+  max_pullups_per_segment: 4
+  max_segment_s: 180.0
+  hard_hitch: 1.3962634015954636
+hard_stop:
+  yard_margin: 5.0
+virtual:
+  base: alley_dock_v1_vnl56
+  base_version: 3
+  anchored_at: '20261126_113924'
+  anchor_world:
+    x: 1776.5260860234996
+    z: 2346.3315188712286
+    yaw: -0.33281428717958583
+    hitch: -0.00510266000000037
+  yard_world:
+  - - 1719.15
+    - 2386.81
+  - - 1743.66
+    - 2315.92
+  - - 1800.36
+    - 2335.53
+  - - 1775.86
+    - 2406.41
+  box_world:
+  - 1746.22
+  - 2369.71
+  note: rig L1/hitch_offset/L2 from config events; overhangs and widths from the base
+    spec

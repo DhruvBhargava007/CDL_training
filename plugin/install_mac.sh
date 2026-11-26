@@ -1,0 +1,12 @@
+#!/bin/bash
+# Copies the plugin into ATS. Remove with: ./install_mac.sh --uninstall
+set -euo pipefail
+cd "$(dirname "$0")"
+GAME="$HOME/Library/Application Support/Steam/steamapps/common/American Truck Simulator/American Truck Simulator.app/Contents/MacOS"
+[ -x "$GAME/amtrucks" ] || { echo "ATS not found at $GAME"; exit 1; }
+if pgrep -x amtrucks >/dev/null; then echo "Quit ATS first."; exit 1; fi
+DST="$GAME/plugins/cdl_telemetry.dylib"
+if [ "${1:-}" = "--uninstall" ]; then rm -f "$DST"; echo "Removed $DST"; exit 0; fi
+mkdir -p "$GAME/plugins"
+cp build/cdl_telemetry.dylib "$DST"
+echo "Installed $DST"

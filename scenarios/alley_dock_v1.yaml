@@ -1,0 +1,29 @@
+# Source of truth for the alley dock. Values are PROVISIONAL until measured in ATS (Phase 2).
+# Scenario frame: x east, z south, metres, radians. Forward = (-sin yaw, -cos yaw).
+# world_origin maps scenario -> ATS world; null until surveyed.
+name: alley_dock_v1
+version: 3  # 3: rig = calibrated Volvo VNL + 53 ft tri-axle dry van (calibration/RESULTS.md)
+status: provisional
+world_origin: {x: null, z: null, yaw: null}
+# L1, hitch_offset, L2, max_steer: fitted to ATS telemetry (VNL + scs_box.dry_53_3ax, calibration/RESULTS.md).
+# Overhangs and widths are NOT measured: still the provisional values (53 ft = 16.15 m body).
+rig:
+  tractor: {L1: 4.997, hitch_offset: 0.384, front_overhang: 1.4, rear_overhang: 1.0, width: 2.6}
+  trailer: {L2: 11.814, front_overhang: 0.9, rear_overhang: 3.05, width: 2.6}  # overhangs/widths: not measured
+  max_steer: 0.698
+yard: {polygon: [[-25, -20], [50, -20], [50, 40], [-25, 40]]}  # 40 (was 32): room for pull-ups
+box: {opening_center: [0, 0], into_yaw: 0.0, width: 3.7, depth: 18.0}  # into_yaw: direction from opening to back
+cones:
+  radius: 0.2
+  positions: [[-1.85, 0], [1.85, 0], [-1.85, -6], [1.85, -6], [-1.85, -12], [1.85, -12], [-1.85, -18], [1.85, -18]]
+start: {tractor_rear_axle: [32.0, 21.0], tractor_yaw: -1.5707963267948966, hitch: 0.0}  # facing east, box on driver side; was (18, 10): needs many pull-ups, see python -m lofisim.planner
+checkpoints:
+  C0: {type: start}
+  C1: {type: trailer_swing, min_yaw_change: 0.7853981633974483}
+  C2: {type: trailer_rear_in_box, min_depth: 0.5}
+  C3: {type: final_stop, min_depth: 16.5, max_lateral: 0.25, max_heading: 0.0873, max_speed: 0.05, hold_s: 1.0}  # a straight trailer touches a cone at 0.35 m lateral
+# Recover-first rules (2026-11-25). Values are guesses until pilot data.
+failure: {max_hitch: 1.0471975511965976, time_limit_s: 300.0}  # max_hitch is now the jackknife WARNING (penalty), not a termination
+penalties: {pullup: 1, encroachment: 1, jackknife: 1, final_lateral_per_m: 2.0, final_heading_per_rad: 5.0}  # CDL-style points; per-event values to check against the state test model
+rescue: {max_pullups_per_segment: 4, max_segment_s: 180.0, hard_hitch: 1.3962634015954636}  # 80 deg: the driver hard-stops 5 deg above (85); 180 s so slow multi-pull-up docks are not cut off
+hard_stop: {yard_margin: 5.0}  # leaving the yard polygon by more than this ends the attempt
