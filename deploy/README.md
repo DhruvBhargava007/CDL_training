@@ -133,7 +133,7 @@ and `I` means `uv run --no-sync python -m deploy.input_client`.
 - With `--reset checkpoint`, ATS's single quicksave slot no longer holds C0 after a checkpoint. The next attempt
   then asks you to load a named save of the anchored start (`<scenario>_C0`), so make one in the game
   menu right after anchoring. The slot owner is tracked in `data/deploy/quickslot.json`.
-- `deploy.coach --human keys` reads the global key state of j and l on macOS. Terminal needs Input Monitoring
+- `deploy.coach --human keys` reads the global key state of the arrow keys on macOS (← → steer; with `--direction keys`, ↑ forward, ↓ reverse). Terminal needs Input Monitoring
   permission, and those keys must be unbound in ATS. The game's own keyboard steering cannot be read while the
   plugin owns steering. A wheel (SDL2) is still Phase 8 work.
 - The coach `.ts` gets a constant `--theta-estimate`. The recursive belief (`deploy/belief.py`) needs fitted

@@ -203,6 +203,7 @@ class Driver:
         self.rows = []  # annotated log when recording
         self.recording = False
         self.hooks = []  # f(row) for every telemetry row, after the command columns are added
+        self.guards = []  # f(state) every tick unless suspended (emergency stop, resets); raise Abort to stop
 
     # -- session
     def __enter__(self):
@@ -278,6 +279,8 @@ class Driver:
             d = math.dist((st.x, st.z), self.anchor)
             if d > c.geofence:
                 raise Abort(f"left the geofence ({d:.1f} m > {c.geofence} m)")
+        for g in self.guards:
+            g(st)
 
     def _drain(self):
         for m in self.inputs.drain():

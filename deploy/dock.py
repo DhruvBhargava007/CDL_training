@@ -1,8 +1,9 @@
 """Shared runner for the virtual alley dock in ATS: observation, speed model, scoring, resets, logging.
 
 Each control step (10 Hz, the lofisim dt) the truck state is mapped into the scenario frame and loaded into a
-one-env lofisim DockEnv. Its HumanSpeed rule picks R / F / stop (the stand-in for the human's lever), its _obs()
-builds the observation, and a SteerPolicy turns it into steering. The Driver holds the creep speed, shifts only
+one-env lofisim DockEnv. Its HumanSpeed rule picks R / F / stop (the stand-in for the human's lever), unless a
+`direction` source is given (deploy.coach --direction keys: the learner's arrow keys, read every 60 Hz tick), its
+_obs() builds the observation, and a SteerPolicy turns it into steering. The Driver holds the creep speed, shifts only
 at a standstill and runs every safety check at 60 Hz. ats_bridge.scorer scores every telemetry row in the world
 frame.
 
@@ -127,7 +128,9 @@ def load_expert(spec, dock_obs=None):
 # ---- runner --------------------------------------------------------------------
 class DockRunner:
     def __init__(self, driver: Driver, spec, policy, out: Path, reset="drive", attempts=1, max_steer=None,
-                 show=print, ask=input, slot_file=None, rules="recover", reposition_cfg=None):
+                 show=print, ask=input, slot_file=None, rules="recover", reposition_cfg=None, direction=None):
+        """direction: None (the scripted HumanSpeed rule) or an object with reset() and want(st, auto) -> -1/0/+1,
+        polled every tick during the attempt (rescue and start drive-backs stay autopilot)."""
         reset = {"start": "quickload"}.get(reset, reset)
         if reset not in ("drive", "quickload", "checkpoint"):
             raise ValueError("reset must be drive, quickload or checkpoint")
@@ -138,6 +141,7 @@ class DockRunner:
         if None in (spec.get("world_origin") or {}).values() or not spec.get("world_origin"):
             raise Abort("scenario has no world_origin: anchor it with python -m deploy.virtual anchor")
         self.d, self.spec, self.policy, self.out = driver, spec, policy, Path(out)
+        self.direction = direction
         self.reset, self.attempts, self.show, self.ask = reset, attempts, show, ask
         self.slot = QuickSlot(driver)
         self.slot_file = slot_file
@@ -231,6 +235,9 @@ class DockRunner:
         scorer = Scorer(self.spec, Rig.build(self.spec, d.tel.configs), "world", self.rules)
         ctx.reset(True)
         pol.reset(attempt=n, total=self.attempts)
+        src = self.direction
+        if src is not None:
+            src.reset()
         seg, events, resets, abort = [0], [], [], None
         poses = {}  # checkpoint id -> tractor pose (scenario frame) when it was crossed
         drives = []
@@ -250,9 +257,14 @@ class DockRunner:
         try:
             while scorer.status == "running":
                 st = d.state()
+                if src is not None:  # the learner's lever; the driver stops before any gear change
+                    motion = int(src.want(st, motion))
                 if k % every == 0:
                     ctx.update(st, scorer)
-                    motion = ctx.want()
+                    if src is None:
+                        motion = ctx.want()
+                    else:
+                        ctx.env.want = torch.tensor([motion])  # obs "wanted_gear" follows the learner
                     pol.control(ctx.obs(), st, motion, ctx)
                 steer, extra = pol.tick(st, 1 / d.cfg.rate)
                 d.tick(steer, motion, extra={**extra, "cmd.want": motion})
@@ -285,6 +297,9 @@ class DockRunner:
                     seg[0] += 1
                     ctx.reset(False)
                     pol.reset(attempt=n, total=self.attempts)
+                    if src is not None:
+                        src.reset()
+                        motion = 0
             d.stop(park=True)
         except Abort as e:
             abort = e

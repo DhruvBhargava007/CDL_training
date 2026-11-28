@@ -156,11 +156,19 @@ uv run python -m ats_bridge.livemap --scenario scenarios/<virtual>.yaml
 uv run python -m deploy.expert --scenario scenarios/<virtual>.yaml --expert data/models/deploy/expert.ts \
     --attempts 2 --rules recover --reset drive --yard-confirmed
 
-# coached practice: you steer with the arrow keys, expert help fades 80% -> 40% -> 0
+# coached practice: you steer with <- ->, hold up (forward) / down (reverse) to creep, release to stop;
+# expert help fades 80% -> 40% -> 0
 uv run python -m deploy.keycheck          # once: the terminal app needs Input Monitoring permission
 uv run python -m deploy.coach --scenario scenarios/<virtual>.yaml --expert data/models/deploy/expert.ts \
-    --human keys --keys left,right --coach rbf --attempts 3 --rules recover --reset drive --yard-confirmed
+    --human keys --keys left,right,up,down --direction keys --coach rbf --attempts 3 \
+    --rules recover --reset drive --yard-confirmed
 ```
+- `--direction keys`: you choose when to reverse and when to pull up. The truck creeps at `--creep` (1 m/s)
+  while ↑ or ↓ is held and brakes to a stop when you let go (or hold both). To change direction, stop; the
+  autopilot shifts R ← N → D for you, and every safety limit (speed cap, geofence, hitch cap, stale telemetry,
+  plugin watchdog) still applies. Rescues and the drive-back to C0 between attempts stay on autopilot; keys
+  held through one are ignored until released. `--stop-key space` adds an emergency stop (unbind Space in ATS).
+  Without the flag (`--direction auto`) the autopilot picks the direction as before.
 - Stop at any time with Esc/pause in ATS, or `uv run python -m deploy.stop` from another terminal.
 - The truck only moves with `--yard-confirmed`, meaning you have checked that the area is clear.
 - Every runner has a `--sim` dry run against an in-process fake ATS.
@@ -187,8 +195,9 @@ wrapped to (−π, π].
 ## Known limitations and next steps
 - The learned L2C coach barely adapts λ to skill yet. RBF and MIA are the working baselines. Next: a denser
   reward, and fitting the learner model and skill likelihoods to pilot data.
-- In coached mode the autopilot controls speed, gear and when to pull up. Planned: arrow-key direction control
-  on the Mac, and full wheel and pedals on the Windows rig.
+- In coached mode the learner steers and, with `--direction keys`, chooses forward / reverse / stop with the
+  arrow keys; the speed is a fixed creep and the autopilot does the gear shifts. Planned: full wheel and pedals
+  (variable speed) on the Windows rig.
 - The dock is virtual: drawn on the live map, not in the game world. Planned: a real depot bay, then a custom map.
 - Trailer overhangs are not measured. No human pilot study yet.
 - ATS is used for research; licensing for a study or product is pending with SCS Software.
