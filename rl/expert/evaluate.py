@@ -2,6 +2,7 @@
 
 python -m rl.expert.evaluate --expert data/models/expert.pt --n 2048 --rig mix --speed mix --seed 1000
 python -m rl.expert.evaluate --expert data/models/deploy/expert.ts --scenario scenarios/<bay>.yaml --n 256
+    --gear stopaware: SkillGear with a coast-aware stop (rl/expert/gear.py); the default "skill" is unchanged
     (any scenario YAML; --rig then defaults to "scenario": that spec's rig, with the training creep/steer-rate ranges)
 """
 import argparse
@@ -101,6 +102,8 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--rules", choices=["recover", "terminate"], default="recover")
     ap.add_argument("--theta", type=float, help="fixed driver skill for the SkillGear gear model")
+    ap.add_argument("--gear", choices=["skill", "stopaware"], default="skill",
+                    help="novice gear model for --speed skill/mix; stopaware: rl.expert.gear.StopAwareGear")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     from rl.rigs import RigMixture
@@ -111,6 +114,9 @@ def main(argv=None):
     else:
         ranges = RigMixture() if a.rig == "mix" else RigMixture.only(a.rig)
     ad = DockAdapter(a.n, seed=a.seed, rigs=True, ranges=ranges, speed=a.speed, rules=a.rules, **kw)
+    if a.gear == "stopaware":
+        from rl.expert.gear import use_stop_aware
+        use_stop_aware(ad, a.seed)
     if a.theta is not None:
         ad.set_theta(torch.full((a.n,), a.theta, device=ad.device))
     o = run_episodes(ad, policy_from(a.expert))

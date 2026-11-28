@@ -56,6 +56,9 @@ def main(argv=None):
     ap.add_argument("--speed", choices=["human", "skill", "mix"], default="human",
                     help="dock gear model; skill draws a new driver per attempt, so more R/F changes")
     ap.add_argument("--rules", choices=["recover", "terminate"], default="recover")
+    ap.add_argument("--mix-skill", type=float, default=0.5, help="--speed mix: share of SkillGear attempts")
+    ap.add_argument("--gear", choices=["skill", "stopaware"], default="skill",
+                    help="novice gear model for --speed skill/mix (stopaware: rl.expert.gear.StopAwareGear)")
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lr", type=float, default=5e-4)
     ap.add_argument("--init-std", type=float, default=1.0)
@@ -73,16 +76,22 @@ def main(argv=None):
     torch.set_num_threads(a.threads or 16)  # CPU parts only; the env and PPO run on --device
     w = {k: float(v) for k, v in (kv.split("=") for kv in a.weights.split(",") if kv)}
     kw = {"randomize": a.randomize, "speed": a.speed, "rigs": a.rigs, "shaping_gamma": a.gamma, "rules": a.rules,
-          **({"weights": w} if w else {})} \
+          **({"mix_skill": a.mix_skill} if a.speed == "mix" else {}), **({"weights": w} if w else {})} \
         if a.env == "dock" else {}
-    env = make_env(a.env, a.num_envs, a.device, a.seed, **kw)
+    def build(n, seed):
+        e = make_env(a.env, n, a.device, seed, **kw)
+        if a.gear == "stopaware" and a.env == "dock":
+            from rl.expert.gear import use_stop_aware
+            use_stop_aware(e, seed)
+        return e
+    env = build(a.num_envs, a.seed)
     ppo = PPO(env, PPOConfig(seed=a.seed, rollout=a.rollout, minibatches=a.minibatches, entropy_coef=0.0, gamma=a.gamma, lr=a.lr,
                              init_std=a.init_std, bc_coef=a.bc_coef, target_kl=a.target_kl,
                              norm_update=not (a.dagger or a.freeze_norm)))
     if a.bc_coef > 0:
         ppo.teacher = lambda obs: env.planner_expert(obs).clamp(-1, 1)[:, None]
     meta = {"role": "expert", "env": a.env, "rigs": a.rigs, "speed": a.speed, "dagger": a.dagger, "rules": a.rules,
-            "bc_coef": a.bc_coef,
+            "bc_coef": a.bc_coef, "gear": a.gear, "mix_skill": a.mix_skill, "resume": a.resume or "",
             "rig_obs": bool(getattr(env, "rig_obs", False))}
     if a.resume:
         ppo.load(a.resume)
@@ -91,7 +100,7 @@ def main(argv=None):
             g["lr"] = a.lr
     t0 = time.time()
     if a.dagger:
-        denv = make_env(a.env, min(a.num_envs, 8192), a.device, a.seed + 7, **kw)
+        denv = build(min(a.num_envs, 8192), a.seed + 7)
         dagger(ppo, denv, a.dagger, log=lambda m: print(f"[{time.time() - t0:.0f}s] {m}", flush=True))
         ppo.save(a.out.replace(".pt", "_bc.pt"), **meta)
         del denv
