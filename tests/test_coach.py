@@ -8,7 +8,7 @@ import torch
 from deploy import blend
 from deploy.belief import Likelihood, SkillBelief, fit_joint_likelihoods, fit_likelihoods
 from rl.coach.baselines import mia_filter_lambda, mia_lambda, rbf_lambda
-from rl.coach.env import CoachEnv
+from rl.coach.env import CoachEnv, to_lambda
 from rl.ppo import PPO, PPOConfig
 from rl.toy import ToyLaneEnv, toy_expert
 
@@ -354,3 +354,130 @@ def test_rescue_is_a_failed_segment_and_continues_the_episode():
     env.base.env.state[:, 3] = 1.45
     env.step(torch.zeros(4, 1))
     assert env.base.last_info["rescued"].all()
+
+
+def test_coach_hold_expected_reward_and_continuing_episodes():
+    with pytest.raises(ValueError):
+        CoachEnv(ToyLaneEnv(8), toy_expert, hold=5)  # held decisions need continuing episodes
+    with pytest.raises(ValueError):
+        CoachEnv(ToyLaneEnv(8), toy_expert, reward="x", end_on_theta_change=False)
+    env = CoachEnv(ToyLaneEnv(64), toy_expert, hold=5, max_steps=50, reward="expected",
+                   end_on_theta_change=False, pfa_model="guidance")
+    env.reset()
+    calls, sub = [], env._substep
+    tot_r, events, moved = 0.0, 0, False
+    for i in range(10):
+        before = env.pfa.theta.clone()
+        exp_sum = torch.zeros(64)
+        env._substep = lambda lam, acc=exp_sum: (calls.append(lam.clone()), sub(lam),
+                                                 acc.add_(env.pfa.expected))[1]
+        s = env.step(torch.full((64, 1), -0.5))  # lam = 0.25
+        assert torch.allclose(s.reward, exp_sum) and not s.terminated.any()
+        assert env.t.max() <= 50 and (s.truncated == (i == 9)).all()
+        if i < 9:  # theta evolves inside the coach episode
+            moved |= not torch.equal(env.pfa.theta, before)
+        tot_r += float(s.reward.sum())
+        events += int((s.success | s.failure).sum())
+    assert len(calls) == 50 and all(torch.allclose(c, torch.full((64,), 0.25)) for c in calls)
+    assert events > 0 and tot_r != 0 and moved
+    lam_seg = env.seg_lam_last[~env.seg_lam_last.isnan()]
+    assert lam_seg.numel() > 0 and torch.allclose(lam_seg, torch.tensor(0.25))
+
+
+def test_guidance_coach_full_assistance_teaches_nothing():
+    env = CoachEnv(ToyLaneEnv(64), toy_expert, pfa_model="guidance", reward="expected", hold=3,
+                   end_on_theta_change=False, max_steps=10_000)
+    env.reset()
+    th = env.pfa.theta.clone()
+    hits = 0
+    for _ in range(40):
+        s = env.step(torch.full((64, 1), 5.0))  # lam = 1
+        hits += int(s.success.sum())
+        assert (s.reward == 0).all()
+    assert hits > 0 and torch.equal(env.pfa.theta, th)
+    env.step(torch.full((64, 1), -5.0))  # lam = 0: full credit, the PFA moves again eventually
+    moved = False
+    for _ in range(40):
+        s = env.step(torch.full((64, 1), -5.0))
+        moved |= bool((s.reward != 0).any())
+    assert moved
+
+
+def test_session_tracks_segment_lambda_and_credit():
+    pytest.importorskip("lofisim")
+    from rl.coach.evaluate import session
+    half = lambda o: torch.zeros(o.shape[0], 1)  # raw 0 -> lam 0.5
+    zero = lambda o: torch.zeros(o.shape[0])
+    r = session(zero, half, n=32, budget_s=60.0, hold=10, theta_range=(0.6, 1.0))
+    seg = [x for x in r["seg_lam_by_theta_bin"] if x > 0]
+    assert seg and all(abs(x - 0.5) < 1e-5 for x in seg)
+    e = session(zero, "expert", n=32, budget_s=60.0)
+    assert e["mean_credit"] == 0 and e["gain"] == 0
+    p = session(zero, "expert", n=32, budget_s=60.0, pfa_model="paper")
+    assert p["mean_credit"] == 1
+
+
+def test_coach_expert_feature_and_export_keep_the_contract(tmp_path):
+    pytest.importorskip("lofisim")
+    from rl.adapter import DockAdapter
+    from rl.coach import train as coach_train
+    from rl.coach.evaluate import coach_fn
+    from rl.export import EXPERT_KEYS, Coach, export, load_expert_batched, obs_dict
+    from rl.ppo import load_policy
+    ad = DockAdapter(16, rigs=True, speed="skill")
+    ppo = PPO(ad, PPOConfig(actor_hidden=(32,), critic_hidden=(16,)))
+    ppo.save(tmp_path / "e.pt", role="expert", env="dock")
+    export(tmp_path / "e.pt", tmp_path / "e.ts", "expert")
+    coach_train.main(["--env", "dock", "--rigs", "--speed", "skill", "--num-envs", "16", "--rollout", "4",
+                      "--iters", "1", "--hold", "2", "--expert-obs", "--expert", str(tmp_path / "e.ts"),
+                      "--out", str(tmp_path / "c.pt")])
+    ac, meta = load_policy(tmp_path / "c.pt")
+    assert meta["expert_obs"] and meta["hold"] == 2 and meta["pfa_model"] == "guidance"
+    assert ac.norm.mean.numel() == len(EXPERT_KEYS) + 2
+    export(tmp_path / "c.pt", tmp_path / "c.ts", "coach")
+    c = Coach(tmp_path / "c.ts")
+    assert c.keys == list(EXPERT_KEYS) + ["theta"]  # deploy contract unchanged
+    ef = load_expert_batched(tmp_path / "e.ts")
+    o = torch.cat([ad.reset(), torch.rand(16, 1)], -1)
+    want = to_lambda(coach_fn(ac, meta, ef)(o)[:, 0])
+    got = torch.tensor([c(obs_dict(r[:-1]), float(r[-1])) for r in o])
+    assert torch.allclose(got, want, atol=1e-5)
+    env = CoachEnv(ad, ef, expert_obs=True, hold=2, end_on_theta_change=False)
+    x = env.reset()
+    assert torch.allclose(x[:, -1], ef(x[:, :-2]).clamp(-1, 1)) and torch.equal(x[:, -2], env.pfa.theta)
+
+
+def test_wheel_mia_and_teacher():
+    from rl.coach.baselines import wheel_mia_lambda
+    from rl.coach.train import make_teacher
+    from rl.export import EXPERT_KEYS
+    steer, e = torch.tensor([0.0, 0.0, -1.0]), torch.tensor([0.05, 0.8, 1.0])
+    th = torch.tensor([0.0, 0.5, 1.0])
+    assert torch.allclose(wheel_mia_lambda(steer, e, th, 0.2), mia_lambda(steer, e, 0.2))
+    lam = wheel_mia_lambda(steer, e, th, 0.2, floor0=0.5, floor_slope=1.0)
+    assert lam[0] == 0.5 and lam[1] == pytest.approx(0.75) and lam[2] == pytest.approx(0.9)
+    lam = wheel_mia_lambda(steer, e, th, 0.0, tol_slope=1.0)  # tol grows with theta
+    assert lam[0] == 1 and lam[2] == pytest.approx(0.5)
+    o = torch.zeros(3, len(EXPERT_KEYS) + 2)
+    o[:, EXPERT_KEYS.index("steer")], o[:, -2], o[:, -1] = steer, th, e
+    t = make_teacher("wmia:0.2,0,0,0", True)
+    assert torch.allclose(to_lambda(t(o)[:, 0]), mia_lambda(steer, e, 0.2))
+    with pytest.raises(ValueError):
+        make_teacher("wmia:0.2,0,0,0", False)
+
+
+def test_fixed_lambda_sweep_smoke(tmp_path):
+    pytest.importorskip("lofisim")
+    import json
+
+    from rl.adapter import DockAdapter
+    from rl.coach import sweep
+    zero = tmp_path / "e.pt"
+    PPO(DockAdapter(8, rigs=True), PPOConfig(actor_hidden=(8,), critic_hidden=(8,))).save(zero, role="expert",
+                                                                                          env="dock")
+    res = sweep.main(["--expert", str(zero), "--lams", "0,1", "--bands", "0:0.2", "--n", "8", "--budget-s", "20",
+                      "--device", "cpu", "--json", str(tmp_path / "s.json")])
+    assert set(res) == {"(0.0, 0.2)|0.0", "(0.0, 0.2)|1.0"}
+    assert res["(0.0, 0.2)|1.0"]["gain"] == 0  # guidance PFA: full assistance teaches nothing
+    with open(tmp_path / "s.json") as f:
+        assert json.load(f)["args"]["pfa_model"] == "guidance"

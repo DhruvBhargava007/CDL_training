@@ -5,8 +5,13 @@ python -m rl.coach.evaluate --expert data/models/expert.pt --coach l2c=data/mode
 Each env is one simulated learner with theta0 ~ U[lo, hi] and its own PFA parameters, practicing for `budget_s`
 of sim time with checkpoint resets (as in the study). Theta persists across attempts (unlike CoachEnv training
 episodes). Same seed -> same learners, PFA draws and rigs for every scheme (common random numbers).
-Schemes: none (lam 0), rbf (fade over the session), mia (minimal correction, tol), expert (lam 1), and trained
-coaches that see the TRUE theta (deployment will use a belief instead: an optimistic upper bound).
+Schemes: none (lam 0), rbf (fade over the session; rbf_kw sets its schedule), mia (minimal correction, tol; it sees
+the learner's command), wmia (state-only MIA on the road-wheel angle, baselines.wheel_mia_lambda), expert
+(lam 1), and trained coaches that see the TRUE theta (deployment will use a belief instead: an optimistic upper
+bound). A trained coach's lam is held for `hold` steps (its training decision interval); baselines act every step.
+pfa_model: "guidance" (default; practice credit from the mean lam of each segment, see rl/learner/pfa.py) or
+"paper" (the original model, where assistance never costs learning).
+seg_lam_by_theta_bin: mean lam per finished segment, binned by theta at the segment's end.
 These are simulated learners under our assumed learner and PFA models; gains say nothing about humans yet.
 """
 import argparse
@@ -16,19 +21,22 @@ import math
 import torch
 
 from rl.adapter import DockAdapter
-from rl.coach.baselines import mia_lambda, rbf_lambda
+from rl.coach.baselines import mia_lambda, rbf_lambda, wheel_mia_lambda
 from rl.coach.env import to_lambda
 from rl.learner.model import Learner
 from rl.learner.pfa import SkillPFA
 
+STEER = 11  # index of "steer" (road-wheel angle / max_steer) in the dock obs, rl.export.EXPERT_KEYS
+
 
 @torch.no_grad()
 def session(expert_fn, scheme, n=2048, budget_s=2400.0, theta_range=(0.0, 0.5), seed=0, device="cpu",
-            success_on="executed", proxy_tol=0.35, speed="skill", mia_tol=0.2, rules="recover"):
+            success_on="executed", proxy_tol=0.35, speed="skill", mia_tol=0.2, rules="recover",
+            pfa_model="guidance", hold=1, rbf_kw=None, wmia_kw=None):
     base = DockAdapter(n, device=device, seed=seed, rigs=True, reset_to="checkpoint", speed=speed, rules=rules)
     obs = base.reset()
     g = torch.Generator(device=base.device).manual_seed(seed + 99)
-    pfa = SkillPFA(n, seed=seed + 1, device=base.device)
+    pfa = SkillPFA(n, seed=seed + 1, device=base.device, model=pfa_model)
     lo, hi = theta_range
     pfa.theta = lo + (hi - lo) * torch.rand(n, generator=g, device=base.device)
     theta0 = pfa.theta.clone()
@@ -46,6 +54,11 @@ def session(expert_fn, scheme, n=2048, budget_s=2400.0, theta_range=(0.0, 0.5), 
     rescues = torch.zeros(n, device=base.device)
     points = torch.zeros(n, device=base.device)  # CDL-style penalty points summed over finished attempts
     finished = torch.zeros(n, device=base.device)
+    seg_lam = torch.zeros(n, 2, device=base.device)  # lam sum, count over the current segment
+    seg_sum = torch.zeros(5, device=base.device)  # finished segments: sum of mean lam per theta bin
+    seg_cnt = torch.zeros(5, device=base.device)
+    credit_sum = torch.zeros((), device=base.device)
+    lam = None
     for t in range(steps):
         expert = expert_fn(obs).clamp(-1, 1)
         human = learner.act(expert, pfa.theta, direction)
@@ -54,10 +67,12 @@ def session(expert_fn, scheme, n=2048, budget_s=2400.0, theta_range=(0.0, 0.5), 
         elif scheme == "expert":
             lam = torch.ones(n, device=base.device)
         elif scheme == "rbf":
-            lam = rbf_lambda(torch.full((n,), t / steps, device=base.device))
+            lam = rbf_lambda(torch.full((n,), t / steps, device=base.device), **(rbf_kw or {}))
         elif scheme == "mia":
             lam = mia_lambda(human, expert, mia_tol)
-        else:
+        elif scheme == "wmia":
+            lam = wheel_mia_lambda(obs[:, STEER], expert, pfa.theta, **(wmia_kw or {}))
+        elif lam is None or t % hold == 0:
             lam = to_lambda(scheme(torch.cat([obs, pfa.theta[:, None]], -1))[:, 0])
         b = (pfa.theta * 5).long().clamp(max=4)
         oh = torch.nn.functional.one_hot(b, 5).float()
@@ -68,7 +83,15 @@ def session(expert_fn, scheme, n=2048, budget_s=2400.0, theta_range=(0.0, 0.5), 
         if success_on == "learner_proxy":
             good = (gap[:, 0] / gap[:, 1].clamp(min=1)).sqrt() <= proxy_tol
             ok, bad = s.success & good, s.failure | (s.success & ~good)
-        pfa.update(ok, bad)
+        seg_lam = seg_lam + torch.stack([lam, torch.ones_like(lam)], -1)
+        lam_mean = seg_lam[:, 0] / seg_lam[:, 1].clamp(min=1)
+        ev = ok | bad
+        c = pfa.credit(lam_mean)
+        credit_sum = credit_sum + (torch.where(ev, c, 0.0).sum() if c is not None else ev.float().sum())
+        bin_end = (pfa.theta * 5).long().clamp(max=4)
+        seg_sum.index_add_(0, bin_end, torch.where(ev, lam_mean, 0.0))
+        seg_cnt.index_add_(0, bin_end, ev.float())
+        pfa.update(ok, bad, lam_mean)
         base.set_theta(pfa.theta)
         succ, fails = succ + s.success.float(), fails + s.failure.float()
         done = s.terminated | s.truncated
@@ -81,7 +104,8 @@ def session(expert_fn, scheme, n=2048, budget_s=2400.0, theta_range=(0.0, 0.5), 
         direction = s.direction.clone()
         if done.any():
             learner.reset(pfa.theta, done, direction)
-        gap = torch.where((done | s.success | s.failure)[:, None], 0.0, gap)
+        clear = (done | s.success | s.failure)[:, None]
+        gap, seg_lam = torch.where(clear, 0.0, gap), torch.where(clear, 0.0, seg_lam)
         obs = s.obs
     gain = pfa.theta - theta0
     return {"gain": gain.mean().item(), "gain_std": gain.std().item(), "theta_final": pfa.theta.mean().item(),
@@ -89,7 +113,16 @@ def session(expert_fn, scheme, n=2048, budget_s=2400.0, theta_range=(0.0, 0.5), 
             "completed_attempts": attempts.mean().item(), "rescues": rescues.mean().item(),
             "points_per_attempt": (points.sum() / finished.sum().clamp(min=1)).item(),
             "lam_by_theta_bin": (lam_sum.sum(0) / lam_cnt.sum(0).clamp(min=1)).tolist(),
-            "lam_low_theta": (lam_sum[:, :2].sum() / lam_cnt[:, :2].sum().clamp(min=1)).item()}
+            "lam_low_theta": (lam_sum[:, :2].sum() / lam_cnt[:, :2].sum().clamp(min=1)).item(),
+            "seg_lam_by_theta_bin": (seg_sum / seg_cnt.clamp(min=1)).tolist(),
+            "mean_credit": (credit_sum / seg_cnt.sum().clamp(min=1)).item()}
+
+
+def coach_fn(ac, meta, expert_fn):
+    """Trained coach as a scheme: (B, D + 1) [obs, theta] -> raw action, adding the expert feature if trained so."""
+    if not meta.get("expert_obs"):
+        return ac.act
+    return lambda o: ac.act(torch.cat([o, expert_fn(o[:, :-1]).clamp(-1, 1).reshape(-1, 1)], -1))
 
 
 def ci95(xs):
@@ -116,25 +149,40 @@ def main(argv=None):
     ap.add_argument("--device", default="mps")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--rules", choices=["recover", "terminate"], default="recover")
+    ap.add_argument("--pfa-model", choices=["paper", "guidance"], default="guidance")
+    ap.add_argument("--theta-range", type=float, nargs=2, default=(0.0, 0.5))
+    ap.add_argument("--rbf", type=float, nargs=3, default=(0.8, 0.0, 1.0), metavar=("LAM0", "LAM1", "POWER"))
+    ap.add_argument("--mia-tol", type=float, default=0.2)
+    ap.add_argument("--wmia", type=float, nargs=4, default=(0.1, 0.0, 0.0, 0.0),
+                    metavar=("TOL", "TOL_SLOPE", "FLOOR0", "FLOOR_SLOPE"))
+    ap.add_argument("--hold", type=int, default=0, help="lam hold for trained coaches; 0 = from checkpoint meta")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     torch.set_num_threads(a.threads)
     ef = load_expert_batched(a.expert, a.device)
-    schemes = {s: s for s in a.schemes.split(",") if s}
+    schemes = {s: (s, 1) for s in a.schemes.split(",") if s}
     for c in a.coach:
         name, path = c.split("=")
-        ac, _ = load_policy(path, a.device)
-        schemes[name] = ac.act
-    res = {}
-    for name, sch in schemes.items():
-        runs = [session(ef, sch, a.n, a.budget_s, seed=a.seed0 + k, device=a.device, success_on=a.success_on,
-                        rules=a.rules)
+        ac, meta = load_policy(path, a.device)
+        schemes[name] = (coach_fn(ac, meta, ef), a.hold or int(meta.get("hold", 1)))
+    res, gains = {}, {}
+    rbf_kw = dict(zip(("lam0", "lam1", "power"), a.rbf))
+    wmia_kw = dict(zip(("tol", "tol_slope", "floor0", "floor_slope"), a.wmia))
+    for name, (sch, hold) in schemes.items():
+        runs = [session(ef, sch, a.n, a.budget_s, theta_range=tuple(a.theta_range), seed=a.seed0 + k,
+                        device=a.device, success_on=a.success_on, mia_tol=a.mia_tol, rules=a.rules,
+                        pfa_model=a.pfa_model, hold=hold, rbf_kw=rbf_kw, wmia_kw=wmia_kw)
                 for k in range(a.seeds)]
+        gains[name] = [r["gain"] for r in runs]
         agg = {k: ci95([r[k] for r in runs]) for k in ("gain", "theta_final", "segments_passed", "failures",
                                                         "completed_attempts", "lam_low_theta", "rescues",
-                                                        "points_per_attempt")}
-        agg["lam_by_theta_bin"] = [round(sum(r["lam_by_theta_bin"][i] for r in runs) / len(runs), 3)
-                                   for i in range(5)]
+                                                        "points_per_attempt", "mean_credit")}
+        for key in ("lam_by_theta_bin", "seg_lam_by_theta_bin"):
+            agg[key] = [round(sum(r[key][i] for r in runs) / len(runs), 3) for i in range(5)]
+        # common random numbers: the per-seed difference to "none" has a much tighter CI than either gain
+        if "none" in gains and name != "none":
+            agg["gain_minus_none"] = ci95([x - y for x, y in zip(gains[name], gains["none"])])
+        agg["gain_per_seed"] = gains[name]
         res[name] = agg
         print(name, json.dumps({k: [round(x, 4) for x in v] if isinstance(v, tuple) else v
                                 for k, v in agg.items()}), flush=True)

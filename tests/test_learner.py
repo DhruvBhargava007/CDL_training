@@ -3,7 +3,18 @@ import torch
 from rl.learner import fit
 from rl.learner.gear import GearParams, GearSignals, SkillGear
 from rl.learner.model import Learner, LearnerParams, NoiseParams
-from rl.learner.pfa import STEP, SkillPFA, rates, sample_params, transition
+from rl.learner.pfa import (
+    FAIL_DOWN_RANGES,
+    STEP,
+    SkillPFA,
+    credit,
+    expected_delta,
+    fail_down,
+    probs,
+    rates,
+    sample_params,
+    transition,
+)
 
 
 def rollout(lrn, theta, expert):
@@ -188,3 +199,76 @@ def test_gear_late_spurious_position_and_rfrf():
     assert (g(one, signals(4, parked=torch.ones(4, dtype=torch.bool))) == 0).all()
     blocked = signals(4, hitch=one, forward_clear=torch.zeros(4, dtype=torch.bool))
     assert (g(one, blocked) == -1).all()
+
+
+def test_guidance_credit_scales_every_transition():
+    n = 200_000
+    p = torch.tensor([5.0, 0.4, 6.0, -0.1, 5.0, 0.8]).expand(n, 6)
+    fp = torch.tensor([8.0, -0.3]).expand(n, 2)
+    yes, no = torch.ones(n, dtype=torch.bool), torch.zeros(n, dtype=torch.bool)
+    for th0 in (0.05, 0.3, 0.9):
+        th = torch.full((n,), th0)
+        a, b, f = (x[0].item() for x in rates(th, p))
+        bf = fail_down(th, fp)[0].item()
+        for c0 in (1.0, 0.5, 0.0):
+            c = torch.full((n,), c0)
+            d = transition(th, yes, no, p, torch.rand(n), credit_=c, fparams=fp) - th
+            assert abs((d > 0).float().mean() - c0 * a) < 0.01 and abs((d < 0).float().mean() - c0 * b) < 0.01
+            d = transition(th, no, yes, p, torch.rand(n), credit_=c, fparams=fp) - th
+            assert abs((d > 0).float().mean() - c0 * f) < 0.01 and abs((d < 0).float().mean() - c0 * bf) < 0.01
+    # no credit, no change; no fparams and full credit is the paper model exactly
+    u = torch.rand(n)
+    th = torch.rand(n)
+    s = torch.rand(n) < 0.5
+    assert torch.equal(transition(th, s, ~s, p, u, credit_=torch.zeros(n), fparams=fp), th)
+    assert torch.equal(transition(th, s, ~s, p, u, credit_=torch.ones(n)), transition(th, s, ~s, p, u))
+    assert torch.allclose(credit(torch.tensor([0.0, 0.5, 1.0, 1.2]), torch.tensor(2.0)),
+                          torch.tensor([1.0, 0.25, 0.0, 0.0]))
+    assert torch.allclose(credit(torch.tensor([0.0, 0.5, 1.0]), 1.0, 2.0), torch.tensor([1.0, 0.75, 0.0]))
+
+
+def test_fail_down_falls_with_skill_and_is_small_above_novice():
+    fp = sample_params(500, ranges=FAIL_DOWN_RANGES)
+    grid = torch.linspace(0, 1, 11)
+    bf = fail_down(grid[None], fp[:, None, :])
+    assert (bf.diff(dim=1) <= 1e-7).all() and bf[:, 0].max() < 0.25 and bf[:, 3:].max() < 0.05
+
+
+def test_expected_delta_matches_sampled_mean_with_clamping():
+    n = 400_000
+    p = sample_params(n, torch.Generator().manual_seed(0))
+    fp = sample_params(n, torch.Generator().manual_seed(1), FAIL_DOWN_RANGES)
+    g = torch.Generator().manual_seed(2)
+    th = torch.randint(0, 11, (n,), generator=g) * STEP  # includes the clamped ends 0 and 1
+    s = torch.rand(n, generator=g) < 0.5
+    f = ~s & (torch.rand(n, generator=g) < 0.8)
+    c = torch.rand(n, generator=g)
+    e = expected_delta(th, s, f, p, STEP, c, fp)
+    d = transition(th, s, f, p, torch.rand(n, generator=g), STEP, c, fp) - th
+    for m in (s, f, th == 0, th == 1):
+        assert abs(e[m].mean() - d[m].mean()) < 2e-3
+    assert (e[~s & ~f] == 0).all()
+    up, down = probs(th, s, f, p, c, fp)
+    assert ((up + down) <= 1 + 1e-6).all()
+
+
+def test_skillpfa_models():
+    a, b = SkillPFA(256, seed=3), SkillPFA(256, seed=3, model="guidance")
+    assert torch.equal(a.theta, b.theta) and torch.equal(a.params, b.params)  # same first draws
+    assert (b.kappa == 1).all() and (a.kappa == 0).all() and (a.p == 0).all()
+    assert (b.p >= 2).all() and (b.p <= 4).all() and b.p.std() > 0
+    c = b.credit(torch.full((256,), 0.5))
+    assert ((c >= 0.75 - 1e-6) & (c <= 0.9375 + 1e-6)).all()
+    k = SkillPFA(64, model="guidance", kappa_range=(0.5, 1.5), p_range=(1.0, 1.0))
+    assert torch.allclose(k.credit(torch.full((64,), 0.5)), 0.5 ** k.kappa)
+    s = torch.ones(256, dtype=torch.bool)
+    th = b.theta.clone()
+    b.update(s, ~s, lam_mean=torch.ones(256))  # the expert drove every segment: nothing learned
+    assert torch.equal(b.theta, th) and (b.expected == 0).all()
+    a2 = SkillPFA(256, seed=3)
+    a.update(s, ~s, lam_mean=torch.ones(256))  # the paper model ignores lam
+    a2.update(s, ~s)
+    assert torch.equal(a.theta, a2.theta) and (a.expected >= 0).all()
+    import pytest
+    with pytest.raises(ValueError):
+        SkillPFA(4, model="x")

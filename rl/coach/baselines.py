@@ -24,3 +24,12 @@ def mia_filter_lambda(learner, expert, is_safe, n=11):
         lam = torch.where(hit, torch.full_like(lam, c), lam)
         found |= hit
     return lam
+
+
+def wheel_mia_lambda(steer, expert, theta, tol=0.1, tol_slope=0.0, floor0=0.0, floor_slope=0.0):
+    """State-only MIA: like mia_lambda, but on the current road-wheel angle (obs "steer", which trails the executed
+    command at the steering rate) instead of the learner's command, so it needs no learner input and fits the coach
+    observation contract. tol = tol + tol_slope * theta; lam is at least clip(floor0 - floor_slope * theta).
+    ASSUMPTION: ours, used as a state-only baseline and as the behaviour-cloning warm start of the coach."""
+    lam = mia_lambda(steer, expert, tol + tol_slope * theta)
+    return torch.maximum(lam, (floor0 - floor_slope * theta).clamp(0, 1))

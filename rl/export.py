@@ -1,6 +1,7 @@
 """Deploy-friendly policy files (TorchScript, CPU) and a tiny loader for the ATS runner.
 
     python -m rl.export --expert data/models/expert.pt --coach data/models/coach.pt --out data/models/deploy
+    python -m rl.export --coach data/models/coach_v2.pt --coach-name coach_v2 --out data/models/deploy
     from rl.export import Expert, Coach
     expert = Expert("data/models/deploy/expert.ts");  steer = expert(obs)          # float in [-1, 1]
     coach = Coach("data/models/deploy/coach.ts");     lam = coach(obs, theta)      # float in [0, 1]
@@ -71,15 +72,37 @@ class _Policy(nn.Module):
         return a.clamp(-1.0, 1.0)
 
 
-def export(ckpt, out, kind):
+class _CoachWithExpert(nn.Module):
+    """Coach trained with expert_obs: computes the expert command from the same obs and appends it as a feature,
+    so the input contract (EXPERT_KEYS + theta) is unchanged."""
+
+    def __init__(self, expert, coach: _Policy):
+        super().__init__()
+        self.expert = expert
+        self.coach = coach
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        e = self.expert(x[:, :-1]).reshape(-1, 1)
+        return self.coach(torch.cat([x, e], -1))
+
+
+def export(ckpt, out, kind, expert_ts=None):
+    """expert_ts: exported expert used as a coach feature (coach trained with expert_obs); default meta["expert"]."""
     from rl.ppo import load_policy
     ac, meta = load_policy(ckpt, "cpu")
     if meta.get("role") != kind:
         raise ValueError(f"{ckpt} is a {meta.get('role')} checkpoint, not {kind}")
     keys = list(EXPERT_KEYS) + (["theta"] if kind == "coach" else [])
-    if ac.norm.mean.numel() != len(keys):
+    with_expert = kind == "coach" and bool(meta.get("expert_obs"))
+    if ac.norm.mean.numel() != len(keys) + int(with_expert):
         raise ValueError(f"obs dim {ac.norm.mean.numel()} != {len(keys)} keys: train with --rigs")
     m = _Policy(ac.norm.mean, ac.norm.var, ac.norm.clip, ac.actor, kind).eval()
+    if with_expert:
+        src = expert_ts or meta.get("expert")
+        if not str(src).endswith(".ts"):
+            raise ValueError("coach uses the expert as a feature: pass the exported expert .ts")
+        m = _CoachWithExpert(torch.jit.load(str(src), map_location="cpu"), m).eval()
+        meta = {**meta, "expert_feature": str(src)}
     ts = torch.jit.script(m)
     spec = {"kind": kind, "keys": keys, "source": str(ckpt), "meta": meta}
     torch.jit.save(ts, out, _extra_files={"spec.json": json.dumps(spec)})
@@ -141,6 +164,8 @@ def main(argv=None):
     ap.add_argument("--expert")
     ap.add_argument("--coach")
     ap.add_argument("--out", required=True, help="directory")
+    ap.add_argument("--coach-name", default="coach", help="file stem of the coach export (e.g. coach_v2)")
+    ap.add_argument("--expert-ts", help="expert .ts baked into a coach trained with --expert-obs")
     a = ap.parse_args(argv)
     from pathlib import Path
     out = Path(a.out)
@@ -152,9 +177,10 @@ def main(argv=None):
         e = Expert(out / "expert.ts")
         print("expert.ts", f"{_latency(e, probe):.3f} ms/call")
     if a.coach:
-        export(a.coach, out / "coach.ts", "coach")
-        c = Coach(out / "coach.ts")
-        print("coach.ts", f"{_latency(c, probe, 0.5):.3f} ms/call")
+        path = out / f"{a.coach_name}.ts"
+        export(a.coach, path, "coach", a.expert_ts)
+        c = Coach(path)
+        print(path.name, f"{_latency(c, probe, 0.5):.3f} ms/call")
 
 
 if __name__ == "__main__":
