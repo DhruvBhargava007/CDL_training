@@ -12,39 +12,10 @@ replaces only the stop decision with lofisim.env.HumanSpeed's rule: stop early e
 and ease forward when backed past the end of the box. ASSUMPTION: every driver, novice or not, sees the end of the
 box and does not leave the rig standing past it; the stop rule is skill-independent, like HumanSpeed's.
 """
-from dataclasses import replace
+from rl.learner.gear import (  # the shared rule lives in rl.learner.gear
+    StopAwareGear,
+    stop_rule,
+    use_stop_aware,
+)
 
-import torch
-
-from lofisim import kinematics as K
-from rl.learner.gear import SkillGear
-
-
-class StopAwareGear(SkillGear):
-    def __init__(self, env, num_envs, dt, params=None, seed=0, device="cpu"):
-        super().__init__(num_envs, dt, params, seed, device)
-        self.env = env
-
-    def stop_rule(self):
-        """(park, over) (B,) bool, HumanSpeed's stop rule on the env's current state."""
-        e = self.env
-        err, c3 = e.sc.trailer_errors(e.state, e.params), e.sc.spec["checkpoints"]["C3"]
-        v = e.state[:, K.V].abs()
-        coast = v * e.params.speed_tau + v * v / (2 * e.params.accel_max)
-        ok = err["lateral"].abs() < c3["max_lateral"]
-        park = ok & ((err["depth"] + coast > c3["min_depth"] + 0.6) | (err["depth"] > c3["min_depth"] + 0.1))
-        over = err["depth"] > e.sc.box_depth - 0.1
-        return park & ~over, over
-
-    def __call__(self, theta, s):
-        park, over = self.stop_rule()
-        mode = super().__call__(theta, replace(s, parked=park))
-        return torch.where(over & ~self.pulling, 1, mode)
-
-
-def use_stop_aware(adapter, seed=0):
-    """Swap a DockAdapter's SkillGear (speed skill or mix) for StopAwareGear, in place. Returns the adapter."""
-    g = adapter.gear
-    if g is not None:
-        adapter.gear = StopAwareGear(adapter.env, adapter.num_envs, adapter.dt, g.p, seed, adapter.device)
-    return adapter
+__all__ = ["StopAwareGear", "stop_rule", "use_stop_aware"]

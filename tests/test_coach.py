@@ -409,7 +409,7 @@ def test_session_tracks_segment_lambda_and_credit():
     half = lambda o: torch.zeros(o.shape[0], 1)  # raw 0 -> lam 0.5
     zero = lambda o: torch.zeros(o.shape[0])
     r = session(zero, half, n=32, budget_s=60.0, hold=10, theta_range=(0.6, 1.0))
-    seg = [x for x in r["seg_lam_by_theta_bin"] if x > 0]
+    seg = [x for x in r["seg_lam_by_theta_bin"] if x is not None]
     assert seg and all(abs(x - 0.5) < 1e-5 for x in seg)
     e = session(zero, "expert", n=32, budget_s=60.0)
     assert e["mean_credit"] == 0 and e["gain"] == 0
@@ -481,3 +481,76 @@ def test_fixed_lambda_sweep_smoke(tmp_path):
     assert res["(0.0, 0.2)|1.0"]["gain"] == 0  # guidance PFA: full assistance teaches nothing
     with open(tmp_path / "s.json") as f:
         assert json.load(f)["args"]["pfa_model"] == "guidance"
+
+
+def test_learner_obs_shows_the_command_that_is_then_blended():
+    env = CoachEnv(ToyLaneEnv(32), toy_expert, learner_obs=True, end_on_theta_change=False, max_steps=10_000,
+                   pfa_model="guidance", reward="expected")
+    obs = env.reset()
+    assert env.obs_dim == 2 + 1 + 3 and obs.shape == (32, env.obs_dim)
+    for i in range(30):
+        e, h = obs[:, -3].clone(), obs[:, -2].clone()
+        assert torch.allclose(obs[:, -1], h - e) and torch.allclose(e, toy_expert(obs[:, :2]).clamp(-1, 1))
+        s = env.step(torch.full((32, 1), 0.0))  # lam = 0.5
+        assert torch.equal(env.last["learner"], h) and torch.equal(env.last["expert"], e)
+        assert torch.allclose(env.last["executed"], 0.5 * e + 0.5 * h)
+        obs = s.obs
+    # a masked coach reset redraws only the masked envs' command and keeps the others' learner state
+    keep = env.learner.noise.clone()
+    before = env.pending[1].clone()
+    m = torch.arange(32) < 8
+    env.reset(m)
+    assert torch.equal(env.pending[1][~m], before[~m]) and torch.equal(env.learner.noise[~m], keep[~m])
+
+
+def test_coach_v3_train_export_and_human_key(tmp_path):
+    pytest.importorskip("lofisim")
+    from rl.adapter import DockAdapter
+    from rl.coach import train as coach_train
+    from rl.coach.evaluate import coach_fn, session
+    from rl.coach.train import make_teacher
+    from rl.export import EXPERT_KEYS, Coach, export, load_expert_batched, obs_dict
+    from rl.ppo import load_policy
+    ad = DockAdapter(16, rigs=True, speed="skill")
+    PPO(ad, PPOConfig(actor_hidden=(32,), critic_hidden=(16,))).save(tmp_path / "e.pt", role="expert", env="dock")
+    export(tmp_path / "e.pt", tmp_path / "e.ts", "expert")
+    coach_train.main(["--env", "dock", "--rigs", "--speed", "skill", "--num-envs", "16", "--rollout", "4",
+                      "--iters", "2", "--hold", "1", "--learner-obs", "--teacher", "mia:0.2", "--bc-coef", "1",
+                      "--bc-iters", "1", "--expert", str(tmp_path / "e.ts"), "--out", str(tmp_path / "c.pt")])
+    ac, meta = load_policy(tmp_path / "c.pt")
+    assert meta["learner_obs"] and ac.norm.mean.numel() == len(EXPERT_KEYS) + 4 and meta["gear"] == "stopaware"
+    export(tmp_path / "c.pt", tmp_path / "c.ts", "coach")
+    c = Coach(tmp_path / "c.ts")
+    assert c.needs_human and c.keys == list(EXPERT_KEYS) + ["theta", "human_steer"]
+    ef = load_expert_batched(tmp_path / "e.ts")
+    o = torch.cat([ad.reset(), torch.rand(16, 1), 2 * torch.rand(16, 1) - 1], -1)
+    f = coach_fn(ac, meta, ef)
+    assert f.wants_human
+    want = to_lambda(f(o)[:, 0])
+    got = torch.tensor([c(obs_dict(r[:-2]), float(r[-2]), float(r[-1])) for r in o])
+    assert torch.allclose(got, want, atol=1e-5)
+    with pytest.raises(KeyError):
+        c(obs_dict(o[0, :-2]), 0.5)
+    r = session(lambda x: torch.zeros(x.shape[0]), f, n=8, budget_s=5.0)
+    assert math.isfinite(r["gain"])
+    # mia teacher on [.., theta, e, h, h - e]
+    t = make_teacher("mia:0.2", False, True)
+    x = torch.zeros(3, len(EXPERT_KEYS) + 4)
+    x[:, -3], x[:, -2] = torch.tensor([0.1, 0.8, 1.0]), torch.tensor([0.0, 0.0, -1.0])
+    assert torch.allclose(to_lambda(t(x)[:, 0]), mia_lambda(x[:, -2], x[:, -3], 0.2))
+    with pytest.raises(ValueError):
+        make_teacher("mia:0.2", True, False)
+
+
+def test_session_gear_option():
+    pytest.importorskip("lofisim")
+    from rl.coach.evaluate import session
+    from rl.learner.gear import StopAwareGear
+    z = lambda o: torch.zeros(o.shape[0])
+    for g in ("stopaware", "skill"):
+        assert math.isfinite(session(z, "none", n=8, budget_s=3.0, gear=g)["gain"])
+    with pytest.raises(ValueError):
+        session(z, "none", n=4, budget_s=1.0, gear="x")
+    from rl.adapter import DockAdapter
+    from rl.learner.gear import use_stop_aware
+    assert isinstance(use_stop_aware(DockAdapter(2, speed="skill")).gear, StopAwareGear)

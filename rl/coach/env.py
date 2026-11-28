@@ -34,6 +34,11 @@ expert_obs: append the expert's steering command for the current obs as one more
   into the coach module). With the road-wheel angle already in the obs, it lets the coach see when the executed
   steering is drifting away from the expert's (the learner steering the wrong way) without seeing the learner.
 
+learner_obs: the coach also observes the learner's command for the step it is about to blend, h, and h - e (implies
+  expert_obs; features [theta, e, h, h - e] after the base obs). The learner's action is drawn when the obs is
+  formed (before the coach acts) and then executed, exactly the order of deploy.coach.CoachSteer (human.control ->
+  lam_fn(obs, h, e)) and of MIA. Deploy key: "human_steer" (rl/export.py).
+
 Segment bookkeeping: the learner gap and the lam sum restart after every success, failure or base reset.
 seg_lam_last holds the mean lam of the most recently ended segment (NaN until one ends).
 """
@@ -53,7 +58,7 @@ class CoachEnv:
 
     def __init__(self, base, expert_fn, learner_params: LearnerParams | None = None, max_steps=3000, seed=0,
                  success_on="executed", proxy_tol=0.35, pfa_model="paper", hold=1, reward="sampled",
-                 end_on_theta_change=True, expert_obs=False, **pfa_kw):
+                 end_on_theta_change=True, expert_obs=False, learner_obs=False, **pfa_kw):
         """expert_fn: base obs (B, D) -> steering (B,) in [-1, 1]. max_steps counts base steps."""
         if success_on not in ("executed", "learner_proxy"):
             raise ValueError("bad success_on")
@@ -68,17 +73,36 @@ class CoachEnv:
         self.seg_lam_last = torch.full((base.num_envs,), float("nan"), device=base.device)
         self.base, self.expert_fn, self.max_steps = base, expert_fn, max_steps
         self.num_envs, self.dt, self.device = base.num_envs, base.dt, torch.device(base.device)
-        self.expert_obs = expert_obs
-        self.obs_dim = base.obs_dim + 1 + int(expert_obs)
+        self.learner_obs = learner_obs
+        self.expert_obs = expert_obs or learner_obs
+        self.obs_dim = base.obs_dim + 1 + int(self.expert_obs) + 2 * int(learner_obs)
+        self.pending = None  # (expert, human) for the current base obs, when learner_obs
         self.learner = Learner(self.num_envs, self.dt, learner_params, seed, self.device)
         self.pfa = SkillPFA(self.num_envs, seed=seed + 1, device=self.device, model=pfa_model, **pfa_kw)
         self.t = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self.base_obs = None
         self.direction = torch.full((self.num_envs,), -1, device=self.device)
 
+    def _prepare(self, mask=None):
+        """Draw the expert and learner commands for the current base obs (masked envs; the rest keep theirs and
+        their learner state)."""
+        with torch.no_grad():
+            e = self.expert_fn(self.base_obs).clamp(-1, 1).reshape(-1)
+        lr = self.learner
+        old = (lr.noise.clone(), lr.wrong.clone(), lr.dir.clone())
+        h = lr.act(e, self.pfa.theta, self.direction)
+        if mask is None or self.pending is None:
+            self.pending = (e, h)
+            return
+        lr.noise, lr.wrong, lr.dir = (torch.where(mask, n, o) for n, o in zip((lr.noise, lr.wrong, lr.dir), old))
+        self.pending = (torch.where(mask, e, self.pending[0]), torch.where(mask, h, self.pending[1]))
+
     def _cat(self, obs):
         parts = [obs, self.pfa.theta[:, None]]
-        if self.expert_obs:
+        if self.learner_obs:
+            e, h = self.pending
+            parts += [e[:, None], h[:, None], (h - e)[:, None]]
+        elif self.expert_obs:
             with torch.no_grad():
                 parts.append(self.expert_fn(obs).clamp(-1, 1).reshape(-1, 1))
         return torch.cat(parts, -1)
@@ -88,6 +112,8 @@ class CoachEnv:
         self.pfa.reset(mask)
         self.direction = self.base.direction.clone()
         self.learner.reset(self.pfa.theta, mask, self.direction)
+        if self.learner_obs:
+            self._prepare(mask)
         if mask is None:
             self.gap, self.seg_lam = torch.zeros_like(self.gap), torch.zeros_like(self.seg_lam)
         else:
@@ -110,9 +136,12 @@ class CoachEnv:
 
     def _substep(self, lam):
         """One base step at a fixed lam. Returns (reward, base Step, judged success, judged failure)."""
-        with torch.no_grad():
-            expert = self.expert_fn(self.base_obs).clamp(-1, 1)
-        human = self.learner.act(expert, self.pfa.theta, self.direction)
+        if self.learner_obs:
+            expert, human = self.pending
+        else:
+            with torch.no_grad():
+                expert = self.expert_fn(self.base_obs).clamp(-1, 1)
+            human = self.learner.act(expert, self.pfa.theta, self.direction)
         executed = lam * expert + (1 - lam) * human
         self.last = {"lam": lam, "expert": expert, "learner": human, "executed": executed}
         s = self.base.step(executed[:, None])
@@ -132,6 +161,8 @@ class CoachEnv:
         base_done = s.terminated | s.truncated
         if base_done.any():
             self.learner.reset(self.pfa.theta, base_done, self.direction)
+        if self.learner_obs:
+            self._prepare()
         clear = base_done | event
         self.gap = torch.where(clear[:, None], 0.0, self.gap)
         self.seg_lam = torch.where(clear[:, None], 0.0, self.seg_lam)

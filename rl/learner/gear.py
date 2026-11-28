@@ -3,7 +3,7 @@
 Novices notice a needed pull-up late, pull up without need, and pull forward too short a distance. Any driver
 may first pull forward to position. Entirely our ASSUMPTION; every number is a guess until pilot data exists.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
@@ -81,3 +81,56 @@ class SkillGear:
         self.pulling = self.pulling & (begin | ~over)
         mode = torch.where(self.pulling, 1, -1)
         return torch.where(s.parked & ~self.pulling, 0, mode)
+
+
+def stop_rule(env):
+    """lofisim.env.HumanSpeed's stop rule on a DockEnv's current state -> (park, over), (B,) bool.
+
+    park: stop now, early enough to coast to C3's target depth (speed lag + braking distance) and centred.
+    over: backed past the end of the box; ease forward. Skill-independent, like HumanSpeed's.
+    """
+    from lofisim import kinematics as K
+    err, c3 = env.sc.trailer_errors(env.state, env.params), env.sc.spec["checkpoints"]["C3"]
+    v = env.state[:, K.V].abs()
+    coast = v * env.params.speed_tau + v * v / (2 * env.params.accel_max)
+    ok = err["lateral"].abs() < c3["max_lateral"]
+    park = ok & ((err["depth"] + coast > c3["min_depth"] + 0.6) | (err["depth"] > c3["min_depth"] + 0.1))
+    over = err["depth"] > env.sc.box_depth - 0.1
+    return park & ~over, over
+
+
+class StopAwareGear(SkillGear):
+    """SkillGear with HumanSpeed's stop decision (default for coach training and evaluation).
+
+    Why: SkillGear's own "parked" signal stops as soon as the trailer rear is 0.3 m past C3's min depth, with no
+    coasting allowance and no rule for backing past the end of the box. The rig coasts 0.5-3.4 m after the stop
+    decision, so ~28 % of SkillGear attempts stopped past the 18 m box end and then stood still until the segment
+    rescue (repeat, then attempt timeout), capping any steering policy at ~0.72 success (found by the expert work,
+    rl/expert/RESULTS.md). That distorted the coach's skill events independently of lam. Every other SkillGear
+    behaviour (late, short and spurious pull-ups, positioning moves) is unchanged. ASSUMPTION: every driver, novice
+    or not, sees the end of the box and does not leave the rig standing past it.
+    """
+
+    def __init__(self, env, num_envs, dt, params=None, seed=0, device="cpu"):
+        super().__init__(num_envs, dt, params, seed, device)
+        self.env = env
+
+    def stop_rule(self):
+        return stop_rule(self.env)
+
+    def __call__(self, theta, s):
+        park, over = self.stop_rule()
+        mode = super().__call__(theta, replace(s, parked=park))
+        return torch.where(over & ~self.pulling, 1, mode)
+
+
+GEARS = ("stopaware", "skill")
+
+
+def use_stop_aware(adapter, seed=0):
+    """Swap a DockAdapter's SkillGear (speed skill or mix) for StopAwareGear, in place. Returns the adapter.
+    Adapters without a gear model (speed human, toy envs) are returned unchanged."""
+    g = getattr(adapter, "gear", None)
+    if g is not None and not isinstance(g, StopAwareGear):
+        adapter.gear = StopAwareGear(adapter.env, adapter.num_envs, adapter.dt, g.p, seed, adapter.device)
+    return adapter

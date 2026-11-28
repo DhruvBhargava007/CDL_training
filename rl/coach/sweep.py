@@ -30,6 +30,7 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--device", default="mps")
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--gear", choices=["stopaware", "skill"], default="stopaware")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     torch.set_num_threads(a.threads)
@@ -39,7 +40,7 @@ def main(argv=None):
     for band in bands:
         for lam in (float(x) for x in a.lams.split(",")):
             r = session(ef, constant(lam), n=a.n, budget_s=a.budget_s, theta_range=band, seed=a.seed,
-                        device=a.device, pfa_model=a.pfa_model)
+                        device=a.device, pfa_model=a.pfa_model, gear=a.gear)
             res[f"{band}|{lam}"] = r
             print(band, lam, {k: round(r[k], 4) for k in ("gain", "segments_passed", "failures", "mean_credit")},
                   f"[{time.time() - t0:.0f}s]", flush=True)

@@ -1,9 +1,16 @@
-# Coach v2: making λ matter (simulated learners)
+# Coach v2/v3: making λ matter (simulated learners)
 
 **Caveat first:** everything here is simulated. The learners are `rl/learner/model.py` (noise plus wrong-way
 steering) and the skill model is our PFA (`rl/learner/pfa.py`). The "gain" is the change in simulated θ over a
 2400 s session (θ0 ~ U[0, 0.5], 2048 learners per seed). None of it says anything about humans. The learning
 model added here (practice credit) is an assumption grounded in the literature, and the numbers depend on it.
+
+**Status.** The current defaults are the guidance PFA and the stop-aware gear (§7).
+- **v2** (obs + θ) beats tuned RBF but not MIA (§4).
+- **v3** (also sees the learner's command, `coach_v3.ts`) beats none, RBF, state-only MIA and v2 with
+  non-overlapping paired CIs on both gear models. It **ties** MIA: +0.0009 ± 0.0028 on the stop-aware gear,
+  +0.0014 ± 0.0014 on the old gear (§6–§7).
+- §4–§6 used the old SkillGear; §7 repeats the comparison under the fixed gear.
 
 ## 1. Why the old coach could not learn (before)
 
@@ -122,27 +129,151 @@ deploy owner.
 **Paper model, for reference:** under `--pfa-model paper` (the diagnosis numbers above), assistance is free and
 every scheme lands within 0.02. That is why the original coach had nothing to learn.
 
+## 6. Coach v3: the coach also sees the learner's command
+
+v2 lost to MIA because MIA reads the learner's command and v2 could not. In v3 the coach observes `h`, the learner's
+command for the step it is about to blend, plus `h − e`. That is the same h that MIA uses and that `deploy/coach.py`
+blends.
+- **Training** (`CoachEnv(learner_obs=True)`): the learner's action is drawn when the observation is formed, so
+  the coach acts on the same h that is then executed. The features are `[obs, θ, e, h, h − e]`.
+- **Deploy contract** (`rl/export.py`): `coach_v3.ts` declares the keys `EXPERT_KEYS + ["theta", "human_steer"]`
+  and is called as `Coach(obs, theta, human)`. The expert is baked into the module.
+- **Deploy** (`deploy/coach.py`): `lam_source` passes the learner's h only when the file declares `human_steer`, so
+  `coach.ts` and `coach_v2.ts` work unchanged. θ still comes from `--theta-estimate`; the belief path is as before.
+- **Recipe:** behaviour-clone MIA (tol 0.2) for 100 iterations, then PPO on the expected-Δθ reward. Same
+  hyperparameters as v2, hold = 1, MPS.
+- **Headroom check before training:** θ-dependent MIA variants (a tolerance growing with θ, a λ floor at low θ)
+  were all at or below plain MIA on the tuning seed (0.687–0.6925 vs 0.6936). So the remaining room in this
+  learner model is small.
+
+**Old gear (SkillGear), same protocol and seeds as §4.** The coach is `coach_v3_oldgear.pt` (`coach_v3a_200`,
+chosen on seed 900 from checkpoints 100–500). The MIA re-run reproduced §4 exactly (0.6929), which confirms common
+random numbers. Results are in `data/runs/coach_v2/final_v3_oldgear/`.
+
+| scheme | gain | v3 − scheme (paired) |
+|---|---|---|
+| none | 0.6220 ± 0.0025 | +0.0723 ± 0.0011 |
+| RBF (0.6→0.2) | 0.6531 ± 0.0041 | +0.0412 ± 0.0057 |
+| MIA (tol 0.2) | 0.6929 ± 0.0042 | **+0.0014 ± 0.0014** |
+| wmia | 0.6853 ± 0.0040 | +0.0090 ± 0.0057 |
+| L2C v2 | 0.6883 ± 0.0025 | +0.0059 ± 0.0033 |
+| **L2C v3** | **0.6943 ± 0.0034** | — |
+
+λ per segment by θ bin for v3: 0.45, 0.37, 0.27, 0.15, 0.03. Compared with MIA (0.37 … 0.00), v3 helps more at low
+and middle θ. On the old gear, v3 beats every baseline, but the paired margin over MIA only just touches zero. That
+is not a clear win.
+
+## 7. The gear-model fix (StopAwareGear) and results under it
+
+The expert work found that `rl.learner.gear.SkillGear` stops too late. It has no coasting allowance and no rule
+for backing past the box end, so about 28 % of attempts stood past the 18 m end until the rescue, repeated, and
+timed out. That caps any steering policy at about 0.72 success with `--speed skill`, and it distorted the coach's
+skill events regardless of λ.
+
+The fix moves HumanSpeed's coast-aware stop rule (plus "ease forward when past the end") into
+`rl/learner/gear.py`, as `stop_rule` and `StopAwareGear`. Every other SkillGear behaviour is kept.
+`rl/expert/gear.py` now re-exports it. It is the default for coach training (`--gear stopaware`), evaluation and
+sweeps; `--gear skill` reproduces §1–§6. The coaches were retrained under it with the same recipes:
+- **v2:** `coach_v2_stopaware.pt` = `coach_v2g_300`.
+- **v3:** `coach_v3.pt` = `coach_v3g_400`, exported as `data/models/deploy/coach_v3.ts`.
+
+Expert: still `expert.ts`, kept for comparability. `expert_v2.ts` exists, but switching it in would change every
+baseline as well.
+
+**Fixed-λ sweep under the stop-aware gear** (600 s, 8192 learners, `data/runs/coach_v2/sweep_stopaware/`):
+
+| θ0 band | λ=0 | 0.1 | 0.25 | 0.5 | 0.75 | 1.0 | best λ |
+|---|---|---|---|---|---|---|---|
+| 0.0–0.2 | 0.202 | 0.214 | 0.235 | 0.304 | **0.328** | 0.000 | ≈ 0.75 |
+| 0.4–0.6 | 0.219 | 0.227 | 0.234 | **0.236** | 0.197 | 0.000 | ≈ 0.25–0.5 |
+| 0.8–1.0 | **0.071** | **0.071** | 0.070 | 0.065 | 0.051 | 0.000 | ≈ 0 |
+
+Skilled learners now pass about twice as many segments (23 instead of 12 per 600 s), because they no longer stall
+past the box end. The trade-off is steeper than under the old gear: novices gain more from help, and the best
+constant λ still falls with θ.
+
+Baselines were re-tuned on seed 900 under this gear: MIA tol ∈ {0.1, 0.2, 0.3} gave 0.7173 / 0.7157 / 0.7119, so
+tol 0.1. RBF over 8 schedules gave best 0.8 → 0.2 at 0.6842 (`g_*.json`, copied to `data/runs/coach_v2/`).
+
+**Final comparison under the stop-aware gear.** Same protocol (seeds 5000–5004 × 2048 learners × 2400 s, guidance
+PFA), run with `data/runs/coach_v2/final_stopaware.sh`; RBF was re-run with its re-tuned schedule
+(`rbf_tuned.json`). Results are in `data/runs/coach_v2/final_stopaware/`:
+
+| scheme | gain (CI95) | L2C-v3 − scheme (paired) | mean credit | segments | failures | mean λ per segment by θ bin |
+|---|---|---|---|---|---|---|
+| none | 0.6350 ± 0.0026 | +0.0839 ± 0.0053 | 1.000 | 50.3 | 29.4 | 0 |
+| expert (λ=1) | 0.000 | +0.719 | 0.000 | 65.5 | 5.5 | 1, 1, 1, –, – |
+| RBF (re-tuned 0.8→0.2) | 0.6833 ± 0.0060 | +0.0356 ± 0.0033 | 0.840 | 73.0 | 6.2 | .74, .70, .63, .51, .37 |
+| MIA (re-tuned tol 0.1) | 0.7180 ± 0.0034 | **+0.0009 ± 0.0028** | 0.976 | 86.2 | 3.4 | .54, .47, .39, .25, .03 |
+| wmia (state-only, tol 0.1) | 0.7130 ± 0.0037 | +0.0059 ± 0.0007 | 0.981 | 80.2 | 4.9 | .43, .35, .30, .23, .10 |
+| L2C v2 (retrained, `coach_v2_stopaware.pt`) | 0.7144 ± 0.0027 | +0.0045 ± 0.0020 | 0.971 | 82.5 | 4.3 | .45, .40, .36, .29, .16 |
+| **L2C v3 (`coach_v3.pt`)** | **0.7189 ± 0.0036** | — | 0.986 | 83.6 | 4.1 | .45, .38, .30, .17, .03 |
+| L2C v3 + 350 more PPO iterations (`coach_v3h_800.pt`, best on seed 900) | 0.7192 ± 0.0018 | v3h − MIA: +0.0011 ± 0.0026 | 0.969 | 89.2 | 2.8 | .54, .49, .41, .29, .11 |
+
+**Verdict on v3 vs MIA: tied, not beaten.**
+- v3 beats every other scheme with a non-overlapping paired CI: none, RBF, wmia and v2, on both gear models.
+- Against MIA the paired difference is +0.0009 ± 0.0028 on the stop-aware gear and +0.0014 ± 0.0014 on the old
+  gear. The extra PPO run gives +0.0011 ± 0.0026. All three are consistent with zero.
+- On the tuning seed v3 looked ahead (+0.003 to +0.004), which was selection noise.
+
+**Why MIA cannot be beaten here, after a fair effort.** This includes BC from MIA plus PPO, 450 and 800 iterations,
+two gear models, θ-aware MIA variants, and re-tuned baselines.
+1. With the learner's command observed, MIA is close to the ceiling of this learner model:
+   - Its credit is 0.976–0.991, so assistance costs it at most 1–2 % of learning.
+   - Its failures (3.4 per session) are below the λ = 1 expert's (5.5), so there are no failures left to prevent.
+   - The only remaining lever is trading a little credit for faster or more segments. v3 does exactly that (more
+     help at low θ: λ 0.45–0.54 vs MIA's 0.54, less in the mid bins), and it nets about +0.001.
+2. Our learner's errors (a persistent wrong-way mode plus correlated noise) are exactly the deviations MIA
+   corrects step by step, and the credit model charges only mean λ. Under this model, "correct only when the learner
+   deviates" is the near-optimal policy class.
+
+What could separate a learned coach from MIA is a learner model whose learning depends on more than mean λ, for
+example on errors the learner gets to experience and correct (error-based learning), or on delayed or fading
+dependence. That model has to be fitted to pilot data, not invented here.
+
+**Deploy.** `data/models/deploy/coach_v3.ts` (from `coach_v3.pt`) has the keys `EXPERT_KEYS + theta + human_steer`
+and matches the PyTorch model to 7e-6. `deploy/coach.py --coach data/models/deploy/coach_v3.ts` feeds it the
+learner's current command. `coach.ts` and `coach_v2.ts` still load and run unchanged.
+
+**The evaluate "expert" row (checked).** Under the guidance PFA, λ = 1 gives practice credit 0, so the gain is
+exactly 0. That is the intended "the expert drove, nobody learned" result, not a bug. The old
+`lam_by_theta_bin = [1, 1, 1, 0, 0]` was misleading: θ0 ≤ 0.5 and nobody learns, so bins 3–4 were never visited
+and the code reported 0 / max(0, 1) as 0. Unvisited bins are now `None`, so the row reads [1, 1, 1, –, –].
+
+
 ## 5. Reproduce
 
 ```bash
 export PYTHONPATH=$PWD
 # fixed-lambda sweeps (before = paper model, after = guidance)
-uv run python -m rl.coach.sweep --expert data/models/deploy/expert.ts --pfa-model paper --lams 0,0.25,0.5,0.75,1 --json data/runs/coach_v2/sweep_paper.json
-uv run python -m rl.coach.sweep --expert data/models/deploy/expert.ts --pfa-model guidance --json data/runs/coach_v2/sweep_guidance.json
+uv run python -m rl.coach.sweep --expert data/models/deploy/expert.ts --pfa-model paper --gear skill --lams 0,0.25,0.5,0.75,1 --json data/runs/coach_v2/sweep_paper.json
+uv run python -m rl.coach.sweep --expert data/models/deploy/expert.ts --pfa-model guidance --gear skill --json data/runs/coach_v2/sweep_guidance.json
+uv run python -m rl.coach.sweep --expert data/models/deploy/expert.ts --pfa-model guidance --gear stopaware --json data/runs/coach_v2/sweep_stopaware.json
 # baseline tuning on a separate seed (900), e.g.
 uv run python -m rl.coach.evaluate --expert data/models/deploy/expert.ts --schemes rbf --rbf 0.6 0.2 1 --seeds 1 --seed0 900 --device cpu
-# coach_v2: BC warm start from wmia, then PPO (MPS, ~20 min)
-uv run python -m rl.coach.train --env dock --expert data/models/deploy/expert.ts --rigs --speed skill --rules recover \
+# coach_v2: BC warm start from wmia, then PPO (MPS, ~20 min); old gear (stop-aware retrain: --gear stopaware --seed 9 --iters 300 -> coach_v2g)
+uv run python -m rl.coach.train --env dock --expert data/models/deploy/expert.ts --rigs --speed skill --rules recover --gear skill \
   --device mps --num-envs 8192 --rollout 64 --hold 1 --gamma 0.999 --gae-lambda 0.95 --lr 3e-4 --target-kl 0 \
   --entropy 0 --init-std 0.3 --log-std-max -1.2 --iters 500 --save-every 50 --max-steps 3000 --seed 4 \
   --expert-obs --teacher wmia:0.1,0,0,0 --bc-coef 5 --bc-iters 100 --out data/models/coach_v2e.pt
 cp data/models/coach_v2e_150.pt data/models/coach_v2.pt   # selected on the tuning seed
 # pure-PPO comparison (no warm start): coach_v2a_200.pt
-uv run python -m rl.coach.train --env dock --expert data/models/deploy/expert.ts --rigs --speed skill --rules recover \
+uv run python -m rl.coach.train --env dock --expert data/models/deploy/expert.ts --rigs --speed skill --rules recover --gear skill \
   --device mps --num-envs 8192 --rollout 32 --hold 10 --gamma 0.99 --entropy 0.01 --init-std 0.5 --log-std-max -0.7 \
   --iters 400 --save-every 50 --out data/models/coach_v2a.pt
 # export (same input keys as coach.ts; the expert is baked in)
 uv run python -m rl.export --coach data/models/coach_v2.pt --coach-name coach_v2 --expert-ts data/models/deploy/expert.ts --out data/models/deploy
-# final evaluation: 5 seeds x 2048 learners x 2400 s, one process per scheme
+# final evaluation, old SkillGear (both scripts pass --gear skill): 5 seeds x 2048 learners x 2400 s, one process per scheme
 data/runs/coach_v2/final.sh data/runs/coach_v2/final guidance 5
+data/runs/coach_v2/final_v3.sh data/runs/coach_v2/final_v3_oldgear data/models/coach_v3_oldgear.pt
+uv run python data/runs/coach_v2/table.py data/runs/coach_v2/final data/runs/coach_v2/final_v3_oldgear
+# coach v3 (learner command in the obs), stop-aware gear (the default)
+uv run python -m rl.coach.train --env dock --expert data/models/deploy/expert.ts --rigs --speed skill --rules recover \
+  --device mps --num-envs 8192 --rollout 64 --hold 1 --gamma 0.999 --gae-lambda 0.95 --lr 3e-4 --target-kl 0 \
+  --entropy 0 --init-std 0.3 --log-std-max -1.2 --iters 450 --save-every 50 --max-steps 3000 --seed 8 \
+  --learner-obs --teacher mia:0.2 --bc-coef 5 --bc-iters 100 --gear stopaware --out data/models/coach_v3g.pt
+cp data/models/coach_v3g_400.pt data/models/coach_v3.pt
+uv run python -m rl.export --coach data/models/coach_v3.pt --coach-name coach_v3 --expert-ts data/models/deploy/expert.ts --out data/models/deploy
+data/runs/coach_v2/final_stopaware.sh            # all schemes under the stop-aware gear
+uv run python data/runs/coach_v2/table.py data/runs/coach_v2/final_stopaware   # paired table
 ```

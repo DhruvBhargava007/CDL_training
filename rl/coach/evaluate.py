@@ -11,7 +11,10 @@ the learner's command), wmia (state-only MIA on the road-wheel angle, baselines.
 bound). A trained coach's lam is held for `hold` steps (its training decision interval); baselines act every step.
 pfa_model: "guidance" (default; practice credit from the mean lam of each segment, see rl/learner/pfa.py) or
 "paper" (the original model, where assistance never costs learning).
-seg_lam_by_theta_bin: mean lam per finished segment, binned by theta at the segment's end.
+seg_lam_by_theta_bin: mean lam per finished segment, binned by theta at the segment's end. Bins no learner reached
+are None (e.g. under lam = 1 and the guidance PFA nobody learns, so theta never leaves the start bins).
+gear: "stopaware" (default; rl.learner.gear.StopAwareGear, HumanSpeed's coast-aware stop) or "skill" (the original
+SkillGear, whose late stop leaves ~28 % of attempts standing past the box end until they time out).
 These are simulated learners under our assumed learner and PFA models; gains say nothing about humans yet.
 """
 import argparse
@@ -23,6 +26,7 @@ import torch
 from rl.adapter import DockAdapter
 from rl.coach.baselines import mia_lambda, rbf_lambda, wheel_mia_lambda
 from rl.coach.env import to_lambda
+from rl.learner.gear import GEARS, use_stop_aware
 from rl.learner.model import Learner
 from rl.learner.pfa import SkillPFA
 
@@ -32,8 +36,12 @@ STEER = 11  # index of "steer" (road-wheel angle / max_steer) in the dock obs, r
 @torch.no_grad()
 def session(expert_fn, scheme, n=2048, budget_s=2400.0, theta_range=(0.0, 0.5), seed=0, device="cpu",
             success_on="executed", proxy_tol=0.35, speed="skill", mia_tol=0.2, rules="recover",
-            pfa_model="guidance", hold=1, rbf_kw=None, wmia_kw=None):
+            pfa_model="guidance", hold=1, rbf_kw=None, wmia_kw=None, gear="stopaware"):
     base = DockAdapter(n, device=device, seed=seed, rigs=True, reset_to="checkpoint", speed=speed, rules=rules)
+    if gear == "stopaware":
+        use_stop_aware(base, seed)
+    elif gear != "skill":
+        raise ValueError(f"gear must be one of {GEARS}")
     obs = base.reset()
     g = torch.Generator(device=base.device).manual_seed(seed + 99)
     pfa = SkillPFA(n, seed=seed + 1, device=base.device, model=pfa_model)
@@ -73,7 +81,10 @@ def session(expert_fn, scheme, n=2048, budget_s=2400.0, theta_range=(0.0, 0.5), 
         elif scheme == "wmia":
             lam = wheel_mia_lambda(obs[:, STEER], expert, pfa.theta, **(wmia_kw or {}))
         elif lam is None or t % hold == 0:
-            lam = to_lambda(scheme(torch.cat([obs, pfa.theta[:, None]], -1))[:, 0])
+            o = torch.cat([obs, pfa.theta[:, None]], -1)
+            if getattr(scheme, "wants_human", False):  # coach v3: also sees the learner's command (as MIA does)
+                o = torch.cat([o, human[:, None]], -1)
+            lam = to_lambda(scheme(o)[:, 0])
         b = (pfa.theta * 5).long().clamp(max=4)
         oh = torch.nn.functional.one_hot(b, 5).float()
         lam_sum, lam_cnt = lam_sum + oh * lam[:, None], lam_cnt + oh
@@ -112,14 +123,27 @@ def session(expert_fn, scheme, n=2048, budget_s=2400.0, theta_range=(0.0, 0.5), 
             "segments_passed": succ.mean().item(), "failures": fails.mean().item(),
             "completed_attempts": attempts.mean().item(), "rescues": rescues.mean().item(),
             "points_per_attempt": (points.sum() / finished.sum().clamp(min=1)).item(),
-            "lam_by_theta_bin": (lam_sum.sum(0) / lam_cnt.sum(0).clamp(min=1)).tolist(),
+            "lam_by_theta_bin": _binned(lam_sum.sum(0), lam_cnt.sum(0)),
             "lam_low_theta": (lam_sum[:, :2].sum() / lam_cnt[:, :2].sum().clamp(min=1)).item(),
-            "seg_lam_by_theta_bin": (seg_sum / seg_cnt.clamp(min=1)).tolist(),
+            "seg_lam_by_theta_bin": _binned(seg_sum, seg_cnt),
             "mean_credit": (credit_sum / seg_cnt.sum().clamp(min=1)).item()}
 
 
+def _binned(total, count):
+    """Per-bin means; None for a bin no learner visited (e.g. theta never reaches it), not a misleading 0."""
+    return [(t / c).item() if c > 0 else None for t, c in zip(total, count)]
+
+
 def coach_fn(ac, meta, expert_fn):
-    """Trained coach as a scheme: (B, D + 1) [obs, theta] -> raw action, adding the expert feature if trained so."""
+    """Trained coach as a scheme: [obs, theta] (B, D + 1) -> raw action, adding the expert feature if trained so.
+    A coach trained with learner_obs takes [obs, theta, human] (B, D + 2) and has wants_human = True."""
+    if meta.get("learner_obs"):
+        def f(o):
+            e = expert_fn(o[:, :-2]).clamp(-1, 1).reshape(-1, 1)
+            h = o[:, -1:]
+            return ac.act(torch.cat([o[:, :-1], e, h, h - e], -1))
+        f.wants_human = True
+        return f
     if not meta.get("expert_obs"):
         return ac.act
     return lambda o: ac.act(torch.cat([o, expert_fn(o[:, :-1]).clamp(-1, 1).reshape(-1, 1)], -1))
@@ -156,6 +180,7 @@ def main(argv=None):
     ap.add_argument("--wmia", type=float, nargs=4, default=(0.1, 0.0, 0.0, 0.0),
                     metavar=("TOL", "TOL_SLOPE", "FLOOR0", "FLOOR_SLOPE"))
     ap.add_argument("--hold", type=int, default=0, help="lam hold for trained coaches; 0 = from checkpoint meta")
+    ap.add_argument("--gear", choices=GEARS, default="stopaware")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     torch.set_num_threads(a.threads)
@@ -171,14 +196,16 @@ def main(argv=None):
     for name, (sch, hold) in schemes.items():
         runs = [session(ef, sch, a.n, a.budget_s, theta_range=tuple(a.theta_range), seed=a.seed0 + k,
                         device=a.device, success_on=a.success_on, mia_tol=a.mia_tol, rules=a.rules,
-                        pfa_model=a.pfa_model, hold=hold, rbf_kw=rbf_kw, wmia_kw=wmia_kw)
+                        pfa_model=a.pfa_model, hold=hold, rbf_kw=rbf_kw, wmia_kw=wmia_kw,
+                        gear=a.gear)
                 for k in range(a.seeds)]
         gains[name] = [r["gain"] for r in runs]
         agg = {k: ci95([r[k] for r in runs]) for k in ("gain", "theta_final", "segments_passed", "failures",
                                                         "completed_attempts", "lam_low_theta", "rescues",
                                                         "points_per_attempt", "mean_credit")}
         for key in ("lam_by_theta_bin", "seg_lam_by_theta_bin"):
-            agg[key] = [round(sum(r[key][i] for r in runs) / len(runs), 3) for i in range(5)]
+            vals = [[r[key][i] for r in runs if r[key][i] is not None] for i in range(5)]
+            agg[key] = [round(sum(v) / len(v), 3) if v else None for v in vals]
         # common random numbers: the per-seed difference to "none" has a much tighter CI than either gain
         if "none" in gains and name != "none":
             agg["gain_minus_none"] = ci95([x - y for x, y in zip(gains[name], gains["none"])])

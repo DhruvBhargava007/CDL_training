@@ -38,7 +38,9 @@ Box frame: u = metres to the right of the into-the-box direction, depth = metres
   hitch_offset   fifth wheel ahead of the tractor rear axle (m), raw
   L2             kingpin to trailer axle (m), raw
   max_steer      max bicycle road-wheel angle (rad), raw
-Coach: the same dict, plus theta (skill estimate in [0, 1]) passed separately.
+Coach: the same dict, plus theta (skill estimate in [0, 1]) passed separately. Coach v3 files also declare
+  human_steer    the learner's current steering command, normalized like the expert output ([-1, 1], left +)
+and are called as coach(obs, theta, human).
 Output: expert -> normalized steering in [-1, 1], left positive. coach -> lam in [0, 1];
 executed = lam * expert + (1 - lam) * human.
 """
@@ -86,22 +88,40 @@ class _CoachWithExpert(nn.Module):
         return self.coach(torch.cat([x, e], -1))
 
 
+class _CoachWithLearner(nn.Module):
+    """Coach v3 (trained with learner_obs). Input [EXPERT_KEYS, theta, human_steer]; computes the expert command
+    and feeds [obs, theta, e, h, h - e], the training feature layout of rl.coach.env.CoachEnv."""
+
+    def __init__(self, expert, coach: _Policy):
+        super().__init__()
+        self.expert = expert
+        self.coach = coach
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        base, h = x[:, :-2], x[:, -1:]
+        e = self.expert(base).reshape(-1, 1)
+        return self.coach(torch.cat([x[:, :-1], e, h, h - e], -1))
+
+
 def export(ckpt, out, kind, expert_ts=None):
     """expert_ts: exported expert used as a coach feature (coach trained with expert_obs); default meta["expert"]."""
     from rl.ppo import load_policy
     ac, meta = load_policy(ckpt, "cpu")
     if meta.get("role") != kind:
         raise ValueError(f"{ckpt} is a {meta.get('role')} checkpoint, not {kind}")
-    keys = list(EXPERT_KEYS) + (["theta"] if kind == "coach" else [])
-    with_expert = kind == "coach" and bool(meta.get("expert_obs"))
-    if ac.norm.mean.numel() != len(keys) + int(with_expert):
+    with_learner = kind == "coach" and bool(meta.get("learner_obs"))
+    with_expert = kind == "coach" and (bool(meta.get("expert_obs")) or with_learner)
+    keys = list(EXPERT_KEYS) + (["theta"] if kind == "coach" else []) + (["human_steer"] if with_learner else [])
+    feats = len(EXPERT_KEYS) + 1 + int(with_expert) + 2 * int(with_learner) if kind == "coach" else len(keys)
+    if ac.norm.mean.numel() != feats:
         raise ValueError(f"obs dim {ac.norm.mean.numel()} != {len(keys)} keys: train with --rigs")
     m = _Policy(ac.norm.mean, ac.norm.var, ac.norm.clip, ac.actor, kind).eval()
     if with_expert:
         src = expert_ts or meta.get("expert")
         if not str(src).endswith(".ts"):
             raise ValueError("coach uses the expert as a feature: pass the exported expert .ts")
-        m = _CoachWithExpert(torch.jit.load(str(src), map_location="cpu"), m).eval()
+        wrap = _CoachWithLearner if with_learner else _CoachWithExpert
+        m = wrap(torch.jit.load(str(src), map_location="cpu"), m).eval()
         meta = {**meta, "expert_feature": str(src)}
     ts = torch.jit.script(m)
     spec = {"kind": kind, "keys": keys, "source": str(ckpt), "meta": meta}
@@ -130,9 +150,21 @@ class Expert(_Loaded):
 
 
 class Coach(_Loaded):
-    def __call__(self, obs: dict, theta: float) -> float:
+    """lam = coach(obs, theta[, human]). A coach whose spec declares "human_steer" (v3) needs the learner's current
+    normalized steering command `human`; older coaches ignore it."""
+
+    @property
+    def needs_human(self) -> bool:
+        return "human_steer" in self.keys
+
+    def __call__(self, obs: dict, theta: float, human: float | None = None) -> float:
+        extra = {"theta": theta}
+        if self.needs_human:
+            if human is None:
+                raise KeyError("this coach needs the learner's steering (human_steer)")
+            extra["human_steer"] = human
         with torch.no_grad():
-            return float(self.module(self.vector({**obs, "theta": theta}))[0])
+            return float(self.module(self.vector({**obs, **extra}))[0])
 
 
 def load_expert_batched(path, device="cpu"):
@@ -180,7 +212,8 @@ def main(argv=None):
         path = out / f"{a.coach_name}.ts"
         export(a.coach, path, "coach", a.expert_ts)
         c = Coach(path)
-        print(path.name, f"{_latency(c, probe, 0.5):.3f} ms/call")
+        args = (probe, 0.5, 0.0) if c.needs_human else (probe, 0.5)
+        print(path.name, f"{_latency(c, *args):.3f} ms/call")
 
 
 if __name__ == "__main__":

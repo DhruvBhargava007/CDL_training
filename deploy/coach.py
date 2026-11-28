@@ -18,7 +18,9 @@ brake) = emergency stop. Rescues and drive-backs between attempts stay autopilot
         --keys left,right,up,down --direction keys --coach rbf --attempts 3 --yard-confirmed
 lam: --lam constant, or --coach rbf (fades 0.8 -> 0 over the attempts), mia (smallest lam keeping executed
 within --mia-tol of the expert), or an rl.export coach .ts (theta from --theta-estimate; the recursive belief
-of deploy.belief needs fitted pilot likelihoods and is not wired here yet).
+of deploy.belief needs fitted pilot likelihoods and is not wired here yet). coach.ts / coach_v2.ts take the
+observation and theta; a coach file that declares the "human_steer" key (coach_v3.ts) is also given the learner's
+current steering command, the same h that is blended (and that MIA uses).
 """
 import argparse
 import ctypes
@@ -147,6 +149,8 @@ def lam_source(a):
         return lambda obs, h, e, attempt, total: float(mia_lambda(torch.tensor([h]), torch.tensor([e]), a.mia_tol)[0])
     from rl.export import Coach
     c = Coach(a.coach)
+    if c.needs_human:  # coach v3 declares "human_steer": it reacts to the learner's current command, like MIA
+        return lambda obs, h, e, attempt, total: c(obs, a.theta_estimate, h)
     return lambda obs, h, e, attempt, total: c(obs, a.theta_estimate)
 
 

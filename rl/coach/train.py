@@ -37,16 +37,24 @@ def expert_fn(spec, kind, env, device):
     return lambda obs: ac.act(obs)[:, 0].clamp(-1, 1)
 
 
-def make_teacher(spec, expert_obs):
-    """Raw-action teacher on the coach obs [base obs, theta, expert]. ASSUMPTION: a warm start only."""
+def make_teacher(spec, expert_obs, learner_obs=False):
+    """Raw-action teacher on the coach obs. ASSUMPTION: a warm start only.
+    wmia:tol,tol_slope,floor0,floor_slope  state-only MIA on the road-wheel angle (needs --expert-obs)
+    mia:tol,tol_slope,floor0,floor_slope   MIA on the learner's command (needs --learner-obs)
+    Obs tail: [theta, e] with expert_obs, [theta, e, h, h - e] with learner_obs."""
     from rl.coach.baselines import wheel_mia_lambda
     from rl.export import EXPERT_KEYS
     kind, _, args = spec.partition(":")
-    if kind != "wmia" or not expert_obs:
-        raise ValueError("teacher must be wmia:... and needs --expert-obs")
-    kw = dict(zip(("tol", "tol_slope", "floor0", "floor_slope"), (float(x) for x in args.split(","))))
-    i_steer = EXPERT_KEYS.index("steer")
-    return lambda o: (2 * wheel_mia_lambda(o[:, i_steer], o[:, -1], o[:, -2], **kw) - 1)[:, None]
+    vals = [float(x) for x in args.split(",")] if args else []
+    kw = dict(zip(("tol", "tol_slope", "floor0", "floor_slope"), vals))
+    i_th, i_e = (-4, -3) if learner_obs else (-2, -1)
+    if kind == "wmia" and (expert_obs or learner_obs):
+        i_src = EXPERT_KEYS.index("steer")
+    elif kind == "mia" and learner_obs:
+        i_src = -2
+    else:
+        raise ValueError("teacher must be wmia:... (needs --expert-obs) or mia:... (needs --learner-obs)")
+    return lambda o: (2 * wheel_mia_lambda(o[:, i_src], o[:, i_e], o[:, i_th], **kw) - 1)[:, None]
 
 
 def main(argv=None):
@@ -78,11 +86,15 @@ def main(argv=None):
     ap.add_argument("--gae-lambda", type=float, default=0.95)
     ap.add_argument("--lr", type=float, default=5e-4)
     ap.add_argument("--expert-obs", action="store_true", help="expert command as an extra coach feature")
+    ap.add_argument("--learner-obs", action="store_true",
+                    help="coach v3: also observe the learner's command h and h - e (deploy key human_steer)")
     ap.add_argument("--target-kl", type=float, default=0.01, help="<= 0 keeps the learning rate fixed")
-    ap.add_argument("--teacher", help="wmia:tol,tol_slope,floor0,floor_slope: behaviour-clone "
-                    "baselines.wheel_mia_lambda as a warm start (needs --expert-obs)")
+    ap.add_argument("--teacher", help="wmia:... or mia:tol,tol_slope,floor0,floor_slope: behaviour-clone that "
+                    "rule (rl.coach.baselines.wheel_mia_lambda) as a warm start; see make_teacher")
     ap.add_argument("--bc-coef", type=float, default=0.0)
     ap.add_argument("--bc-iters", type=int, default=0, help="iterations with --bc-coef, then bc is switched off")
+    ap.add_argument("--gear", choices=["stopaware", "skill"], default="stopaware",
+                    help="novice gear model for --speed skill/mix (rl.learner.gear); skill = original late stop")
     ap.add_argument("--resume", help="checkpoint of this run to continue from (model, optimizer, lr, iteration)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
@@ -91,18 +103,23 @@ def main(argv=None):
           "rules": a.rules} \
         if a.env == "dock" else {}
     base = make_env(a.env, a.num_envs, a.device, a.seed, **kw)
+    if a.gear == "stopaware":
+        from rl.learner.gear import use_stop_aware
+        use_stop_aware(base, a.seed)
     env = CoachEnv(base, expert_fn(a.expert, a.env, base, a.device), max_steps=a.max_steps, seed=a.seed,
                    success_on=a.success_on, pfa_model=a.pfa_model, hold=a.hold, reward=a.reward,
-                   end_on_theta_change=a.end_on_theta_change, expert_obs=a.expert_obs)
+                   end_on_theta_change=a.end_on_theta_change, expert_obs=a.expert_obs,
+                   learner_obs=a.learner_obs)
     ppo = PPO(env, PPOConfig(seed=a.seed, rollout=a.rollout, minibatches=a.minibatches, entropy_coef=a.entropy,
                              gamma=a.gamma, log_std_max=a.log_std_max, init_std=a.init_std,
                              gae_lambda=a.gae_lambda, lr=a.lr, target_kl=a.target_kl))
     meta = {"role": "coach", "env": a.env, "expert": a.expert, "success_on": a.success_on, "rigs": a.rigs,
             "speed": a.speed, "rules": a.rules, "entropy": a.entropy, "pfa_model": a.pfa_model, "hold": a.hold,
             "reward": a.reward, "end_on_theta_change": a.end_on_theta_change, "gamma": a.gamma,
-            "expert_obs": a.expert_obs, "teacher": a.teacher, "bc_iters": a.bc_iters}
+            "expert_obs": a.expert_obs or a.learner_obs, "learner_obs": a.learner_obs, "teacher": a.teacher,
+            "bc_iters": a.bc_iters, "gear": a.gear}
     if a.teacher:
-        ppo.teacher = make_teacher(a.teacher, a.expert_obs)
+        ppo.teacher = make_teacher(a.teacher, a.expert_obs, a.learner_obs)
         ppo.cfg.bc_coef = a.bc_coef
     if a.resume:
         ppo.load(a.resume)

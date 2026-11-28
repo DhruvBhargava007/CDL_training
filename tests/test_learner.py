@@ -272,3 +272,20 @@ def test_skillpfa_models():
     import pytest
     with pytest.raises(ValueError):
         SkillPFA(4, model="x")
+
+
+def test_stop_aware_gear_is_shared_and_swapped_in():
+    import pytest
+    pytest.importorskip("lofisim")
+    from rl.adapter import DockAdapter
+    from rl.expert import gear as expert_gear
+    from rl.learner.gear import StopAwareGear, use_stop_aware
+    assert expert_gear.StopAwareGear is StopAwareGear and expert_gear.use_stop_aware is use_stop_aware
+    ad = use_stop_aware(DockAdapter(4, speed="skill"))
+    assert isinstance(ad.gear, StopAwareGear) and use_stop_aware(ad).gear is ad.gear  # idempotent
+    assert use_stop_aware(DockAdapter(4, speed="human")).gear is None
+    ad.reset()
+    for _ in range(5):
+        ad.step(torch.zeros(4, 1))
+    park, over = ad.gear.stop_rule()
+    assert park.shape == over.shape == (4,) and not (park & over).any()
