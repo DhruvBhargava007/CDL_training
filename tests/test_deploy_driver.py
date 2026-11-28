@@ -311,10 +311,11 @@ def test_rearm_waits_for_release_from_previous_session(world):
 
 
 def test_dockobs_keeps_calibrated_rig_over_config():
+    from pathlib import Path
+
     import yaml
 
     from deploy.dock import DockObs
-    from pathlib import Path
     spec = yaml.safe_load(Path("scenarios/alley_dock_v1_vnl56_virtual_20261126_113924.yaml").read_text())
     assert spec["rig"]["calibrated"] is True
     raw = {**spec, "rig": {**spec["rig"], "calibrated": False}}
