@@ -1,0 +1,287 @@
+<title>Learning to Coach Truck Backing</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=IBM+Plex+Sans:wght@500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: single reading column like a preprint, figures may run wider; numbered sections because the paper order is real. */
+:root {
+  --bg: #fbfbf9; --fg: #1d2731; --muted: #5d6b77; --rule: #dde2e5; --accent: #b23a26; --plate: #ffffff; --chip: #eef1f3;
+  --ok: #2e7d4f; --wip: #a86b00; --todo: #8a96a0;
+  --serif: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --sans: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #14191e; --fg: #e3e8ec; --muted: #9aa7b2; --rule: #2c353d; --accent: #e7765f; --plate: #f4f5f6; --chip: #222a31;
+  --ok: #6cc08f; --wip: #e3a847; --todo: #7d8a95; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #14191e; --fg: #e3e8ec; --muted: #9aa7b2; --rule: #2c353d; --accent: #e7765f; --plate: #f4f5f6; --chip: #222a31;
+  --ok: #6cc08f; --wip: #e3a847; --todo: #7d8a95; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--serif); font-size: 17px; line-height: 1.6; }
+.wrap { max-width: 760px; margin: 0 auto; padding-block: 48px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header { text-align: center; display: grid; gap: 10px; padding-bottom: 28px; border-bottom: 1px solid var(--rule); }
+.kicker { font-family: var(--mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+h1 { font-family: var(--serif); font-weight: 600; font-size: clamp(28px, 5vw, 38px); line-height: 1.15; margin: 0; text-wrap: balance; }
+.byline { color: var(--muted); font-size: 15px; }
+.links { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; font-family: var(--sans); font-size: 13px; }
+.links a { color: var(--fg); text-decoration: none; border: 1px solid var(--rule); border-radius: 4px; padding: 4px 10px; }
+.links a:hover, .links a:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
+.abstract { margin: 28px 0 8px; font-size: 16px; }
+.abstract b { font-family: var(--sans); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; display: block; margin-bottom: 6px; color: var(--muted); }
+h2 { font-family: var(--sans); font-weight: 600; font-size: 20px; margin: 44px 0 10px; text-wrap: balance; }
+h2 .n { color: var(--accent); margin-right: 10px; font-family: var(--mono); font-weight: 500; }
+h3 { font-family: var(--sans); font-weight: 600; font-size: 15px; margin: 24px 0 4px; }
+p { margin: 0 0 12px; }
+a { color: var(--accent); }
+figure { margin: 22px 0; display: grid; gap: 8px; }
+figure.wide { margin-left: min(0px, calc((760px - 100vw) / 2 + 16px)); margin-right: min(0px, calc((760px - 100vw) / 2 + 16px)); }
+@media (min-width: 1000px) { figure.wide { margin-left: -100px; margin-right: -100px; } }
+.plate { background: var(--plate); border-radius: 6px; padding: 10px; overflow-x: auto; }
+.plate img { display: block; width: 100%; height: auto; }
+figcaption { font-size: 14.5px; color: var(--muted); line-height: 1.5; }
+figcaption b { color: var(--fg); font-family: var(--sans); font-size: 13px; }
+.tbl { overflow-x: auto; margin: 16px 0; }
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-family: var(--sans); font-weight: 600; font-size: 12.5px; color: var(--muted); letter-spacing: .02em; }
+td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 13.5px; white-space: nowrap; }
+tr.hl td { color: var(--accent); font-weight: 600; }
+code { font-family: var(--mono); font-size: .86em; background: var(--chip); padding: 1px 5px; border-radius: 3px; }
+.status { font-family: var(--sans); font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+.s-ok { color: var(--ok); } .s-wip { color: var(--wip); } .s-todo { color: var(--todo); }
+.diagram { overflow-x: auto; }
+.diagram svg { display: block; min-width: 640px; width: 100%; height: auto; }
+.diagram text { font-family: var(--sans); font-size: 12px; fill: var(--fg); }
+.diagram .sub { font-family: var(--mono); font-size: 10.5px; fill: var(--muted); }
+.diagram .box { fill: var(--bg); stroke: var(--fg); stroke-width: 1.2; }
+.diagram .game { fill: var(--chip); stroke: var(--fg); stroke-width: 1.2; }
+.diagram .ln { stroke: var(--muted); stroke-width: 1.2; fill: none; }
+.diagram .hot { stroke: var(--accent); }
+.diagram .ah { fill: var(--muted); }
+.diagram .ahh { fill: var(--accent); }
+ol.refs { font-size: 14.5px; padding-left: 20px; color: var(--muted); }
+footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 13.5px; }
+</style>
+
+<div class="wrap">
+<header>
+  <div class="kicker">Research prototype · status report · November 2026</div>
+  <h1>Learning to Coach Truck Backing: an AI coach for the 90° alley dock in American Truck Simulator</h1>
+  <div class="byline">CDL Training project · XLab Research</div>
+  <div class="links">
+    <a href="https://github.com/DhruvBhargava007/CDL_training">Code (GitHub)</a>
+    <a href="https://ai-coaching-drone-racing.github.io/">L2C drone-racing paper</a>
+  </div>
+</header>
+
+<section class="abstract">
+  <b>Abstract</b>
+  Backing a semi-trailer into an alley dock is the CDL skills-test manoeuvre new drivers fail most. We adapt
+  <i>Learning to Coach</i> (L2C; Wang et al., CoRL 2026), which taught people to race drones, to this task. A learner drives in
+  American Truck Simulator (ATS); a reinforcement-learning expert's steering is blended into theirs with weight λ, and a learned
+  coach lowers λ as their skill rises. Expert and coach are trained in our own vectorised simulator, calibrated to ATS to within
+  3 cm, then run in the game through native SDK plugins. So far the expert docks in ATS without pull-ups, the full coached loop runs
+  in the game with keyboard steering, and in simulation the coach adapts λ to skill and beats a tuned fading schedule. It ties a
+  minimal-intervention baseline. No human study has been run yet.
+</section>
+
+<h2><span class="n">1</span>System</h2>
+<p>
+  Two C++ plugins built on the SCS SDK connect Python to the game. One streams the tractor and trailer pose, speed, gear, inputs and
+  rig geometry at the game's 60 Hz step. The other registers a virtual input device so Python can steer, creep, shift and park. The
+  same scenario file defines the yard in the game, in the simulator and in the scorer.
+</p>
+<figure class="diagram" aria-label="System diagram">
+<svg viewBox="0 0 720 230" role="img">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0,0L10,5L0,10z"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ahh" d="M0,0L10,5L0,10z"/></marker>
+  </defs>
+  <rect class="game" x="10" y="20" width="190" height="120" rx="6"/>
+  <text x="24" y="44" font-weight="600">American Truck Simulator</text>
+  <text class="sub" x="24" y="68">telemetry plugin  → :45890</text>
+  <text class="sub" x="24" y="88">input-device plugin ← :45891</text>
+  <text class="sub" x="24" y="108">steering · pedals · gear</text>
+  <text class="sub" x="24" y="126">x86_64 under Rosetta</text>
+  <rect class="box" x="270" y="20" width="200" height="120" rx="6"/>
+  <text x="284" y="44" font-weight="600">Live coaching loop</text>
+  <text class="sub" x="284" y="68">scorer · checkpoints · penalties</text>
+  <text class="sub" x="284" y="88">δ = λ·expert + (1−λ)·human</text>
+  <text class="sub" x="284" y="108">drive-back resets · rescues</text>
+  <text class="sub" x="284" y="126">live top-down map</text>
+  <rect class="box" x="540" y="20" width="170" height="120" rx="6"/>
+  <text x="554" y="44" font-weight="600">Learner</text>
+  <text class="sub" x="554" y="68">← → steer</text>
+  <text class="sub" x="554" y="88">↑ pull up · ↓ reverse</text>
+  <text class="sub" x="554" y="108">watches mirrors + map</text>
+  <path class="ln" d="M200,60 H266" marker-end="url(#a)"/>
+  <path class="ln" d="M270,100 H204" marker-end="url(#a)"/>
+  <path class="ln" d="M540,80 H474" marker-end="url(#a)"/>
+  <rect class="box" x="140" y="172" width="150" height="46" rx="6"/>
+  <text x="154" y="192" font-weight="600">scenario YAML</text>
+  <text class="sub" x="154" y="208">yard · box · cones · rig</text>
+  <rect class="box" x="330" y="172" width="170" height="46" rx="6"/>
+  <text x="344" y="192" font-weight="600">lofisim (PyTorch, MPS)</text>
+  <text class="sub" x="344" y="208">~2 M steps/s, calibrated</text>
+  <rect class="box" x="540" y="172" width="170" height="46" rx="6"/>
+  <text x="554" y="192" font-weight="600">RL: expert + coach</text>
+  <text class="sub" x="554" y="208">PPO → TorchScript</text>
+  <path class="ln" d="M290,195 H326" marker-end="url(#a)"/>
+  <path class="ln" d="M500,195 H536" marker-end="url(#a)"/>
+  <path class="ln hot" d="M625,172 C625,155 420,160 400,144" marker-end="url(#b)"/>
+  <path class="ln" d="M105,140 C105,160 330,160 360,172" stroke-dasharray="4 3" marker-end="url(#a)"/>
+  <text class="sub" x="150" y="160">ATS logs → calibration</text>
+</svg>
+</figure>
+
+<h2><span class="n">2</span>Method and why</h2>
+
+<h3>Task: the 90° alley dock, with recovery allowed</h3>
+<p>
+  A tractor with an empty 53 ft trailer starts at C0 in a 75 × 60 m yard and backs into a 3.7 × 18 m box set at 90°. Checkpoints C1 to
+  C3 mark the trailer swinging to about 45°, entering the box, and stopping straight and centred. Unlike the drone paper, a mistake
+  does not end the attempt. The CDL test charges penalty points for pull-ups and encroachments, and real drivers stop, pull forward and
+  re-back, so we do the same. If the learner gets stuck (4 pull-ups in one segment, 180 s in one segment, or hitch angle over 80°), the
+  autopilot drives back to the previous checkpoint. Between attempts it drives back to C0, because loading a save in ATS stops at a menu
+  the plugin cannot pass.
+</p>
+
+<h3>Simulator and calibration</h3>
+<p>
+  <code>lofisim</code> is a batched kinematic tractor–semitrailer model. Its state is position, tractor yaw, hitch angle, speed and steering;
+  its parameters are wheelbase L₁, hitch offset, trailer length L₂, steering limits and speed response. We fit those parameters by least
+  squares, replaying logged ATS inputs open-loop over short windows. A kinematic model is enough at creep speed, where tyre slip is
+  negligible, and it runs fast enough on Apple-silicon MPS for PPO with thousands of parallel yards. We measured that ATS steering is a
+  <i>rate</i> command, so the driver closes the loop on the game's effective steering.
+</p>
+
+<h3>Expert</h3>
+<p>
+  The expert is a PPO policy warm-started by DAgger from a path planner. It is conditioned on the rig parameters and trained with
+  randomised rigs, start poses and a human-like creep and gear-timing model. The drone paper stressed that the expert should be easy to
+  imitate, so the reward penalises pull-ups and steering oscillation as well as rewarding progress.
+</p>
+
+<h3>Simulated learner and skill model</h3>
+<p>
+  The simulated learner steers like the expert plus correlated noise, and sometimes steers the wrong way, the classic backing mistake.
+  Both shrink as skill θ ∈ [0, 1] rises. Skill moves by a hybrid PFA (performance factor analysis) rule at each segment. With the
+  paper-style rule, more help always produced more learning, so the best coach was "always help fully" and the coach had nothing to
+  learn (Fig. 4, left). We added the <i>guidance hypothesis</i> from motor learning (Salmoni et al. 1984; Guadagnoli &amp; Lee 2004):
+  each skill update is scaled by the learner's own share of control, (1 − m<sup>p</sup>)<sup>κ</sup>, where m is the mean λ over the
+  segment. Full help now teaches nothing and light help costs little. The best constant λ falls as skill rises (Fig. 4, right).
+</p>
+
+<h3>Coach</h3>
+<p>
+  The coach outputs λ ∈ [0, 1] for steering only, holds it for 1 s, and is rewarded with the <i>expected</i> skill gain at each
+  segment event. Using the expectation cuts the variance of a sparse ±0.1 reward. Pure PPO learned the right trend but plateaued (Fig. 5).
+  The final coach was warm-started by imitating a state-only minimal-intervention rule, then fine-tuned with PPO.
+</p>
+
+<h2><span class="n">3</span>Results</h2>
+
+<figure class="wide">
+  <div class="plate"><img src="assets/calibration.png" alt="Simulated and measured tractor paths overlap; position error stays within a few centimetres over 5 s"></div>
+  <figcaption><b>Figure 1.</b> Calibration on a held-out ATS drive (Volvo VNL, 5.63 m wheelbase, 53 ft two-axle dry van). Left: measured
+  path and 5 s open-loop simulator replays. Right: error growth averaged over 54 windows. Over 5 s the position RMSE is 2.6 cm and the
+  hitch RMSE 0.03°. The pass mark was 30 cm and 3°.</figcaption>
+</figure>
+
+<div class="tbl"><table>
+  <thead><tr><th>Rig</th><th class="num">L₁ (m)</th><th class="num">L₂ (m)</th><th class="num">Position RMSE</th><th class="num">Hitch RMSE</th></tr></thead>
+  <tbody>
+    <tr><td>VNL + 53 ft three-axle van</td><td class="num">4.997</td><td class="num">11.814</td><td class="num">6.4 cm</td><td class="num">0.18°</td></tr>
+    <tr><td>VNL long wheelbase + 53 ft two-axle van (study rig)</td><td class="num">5.633</td><td class="num">11.065</td><td class="num">2.6 cm</td><td class="num">0.03°</td></tr>
+  </tbody>
+</table></div>
+
+<figure class="wide">
+  <div class="plate"><img src="assets/sim_expert.png" alt="Top-down simulator render of the expert backing the trailer into the box"></div>
+  <figcaption><b>Figure 2.</b> The expert in <code>lofisim</code>: tractor (blue) and trailer (grey) outlines along one episode. On the
+  study rig it docks in 84% of 1024 randomised sim attempts, with 0.47 pull-ups per attempt and no jackknifes. Most failures are
+  timeouts. The 95% target is not yet met.</figcaption>
+</figure>
+
+<figure class="wide">
+  <div class="plate"><img src="assets/ats_expert.png" alt="Logged ATS run: trailer swings into the dock; hitch angle and speed over time"></div>
+  <figcaption><b>Figure 3a.</b> The same policy in ATS, driving through the input plugin. It passes C0 to C3 in 59 s with no pull-ups;
+  it went 2 for 2, each followed by an autonomous drive-back to C0. The dock is virtual: anchored on an empty practice ground and
+  drawn on our live map, not painted in the game world.</figcaption>
+</figure>
+
+<figure class="wide">
+  <div class="plate"><img src="assets/ats_coach.png" alt="Coached ATS run with one pull-up at about 40 seconds"></div>
+  <figcaption><b>Figure 3b.</b> A coached attempt in ATS: the human steers with the arrow keys and 80% of the executed steering is the
+  expert's. It succeeds in 92 s with one pull-up (forward speed from 40 to 56 s). The autopilot's drive-back after this attempt
+  jackknifed. Drive-backs are now logged so the cause can be found.</figcaption>
+</figure>
+
+<figure class="wide">
+  <div class="plate"><img src="assets/sweep.png" alt="Skill gain against constant lambda for three skill bands under two skill models"></div>
+  <figcaption><b>Figure 4.</b> Why the first coach never adapted. Skill gain over 600 s of practice at a constant λ, for three starting
+  skill bands (2048 simulated learners each; circles mark the best λ). Left: with the paper-style skill rule, full help is best or tied
+  everywhere. Right: with the guidance term, novices do best near λ = 0.5, intermediates near 0.1–0.25, experts near 0, and full help is
+  worst.</figcaption>
+</figure>
+
+<figure class="wide">
+  <div class="plate"><img src="assets/coach_eval.png" alt="Bar chart of skill gain by coaching scheme and lines of lambda against skill"></div>
+  <figcaption><b>Figure 5.</b> Simulated 40-minute practice sessions (5 seeds × 2048 learners, starting skill 0–0.5, 95% CI). Left: skill
+  gain. Right: mean λ per segment against skill. L2C v2 gains 0.688 ± 0.002, ahead of the tuned fading schedule (+0.035, paired) and of
+  no help (+0.066). It is level with state-only MIA and 0.005 behind MIA that reads the learner's raw input, which the coach cannot see.
+  The coaches see true skill here; in deployment they will use an estimate, so these numbers are an upper bound.</figcaption>
+</figure>
+
+<h2><span class="n">4</span>Assumptions</h2>
+<div class="tbl"><table>
+  <thead><tr><th>Assumption</th><th>Why we made it</th><th>How to check</th></tr></thead>
+  <tbody>
+    <tr><td>Kinematic model, no tyre slip</td><td>Creep speed (~1 m/s); fits ATS to 3 cm</td><td>Done for two rigs; refit for any new rig</td></tr>
+    <tr><td>Learner = expert + correlated noise + wrong-way mode</td><td>Matches the classic novice backing error; follows the paper's Boltzmann approximation</td><td>Fit to pilot logs (<code>rl.learner.fit</code>, ready)</td></tr>
+    <tr><td>Guidance term (1 − m<sup>p</sup>)<sup>κ</sup>, p ∈ [2, 4]</td><td>Motor-learning evidence that heavy guidance slows learning; without it λ = 1 is trivially optimal</td><td>Needs human data; coached vs unassisted learning curves</td></tr>
+    <tr><td>Penalties and rescue thresholds (60° warning, 4 pull-ups, 180 s, 80°)</td><td>CDL-style scoring; the numbers are guesses</td><td>Pilot data and manual review of attempts</td></tr>
+    <tr><td>Coach sees true θ in sim</td><td>Standard L2C training setup</td><td>Deployment uses a belief over θ; fit its likelihoods from pilot data</td></tr>
+    <tr><td>Warm start from a minimal-intervention rule</td><td>Pure PPO plateaued on the weak, delayed reward</td><td>Ablation reported (PPO-only row, Fig. 5)</td></tr>
+    <tr><td>Keyboard instead of a wheel; virtual dock</td><td>Mac-only setup for now</td><td>Windows rig with wheel and a painted bay or custom map</td></tr>
+    <tr><td>Trailer overhangs and widths from spec, not measured</td><td>Telemetry has no body extents</td><td>Measure in game; affects encroachment only</td></tr>
+  </tbody>
+</table></div>
+
+<h2><span class="n">5</span>Status and what is left</h2>
+<div class="tbl"><table>
+  <thead><tr><th>Item</th><th>Status</th></tr></thead>
+  <tbody>
+    <tr><td>Telemetry and input plugins, safety watchdogs, telemetry hub</td><td class="status s-ok">done</td></tr>
+    <tr><td>Simulator, scenario compiler, calibration (2 rigs)</td><td class="status s-ok">done</td></tr>
+    <tr><td>Expert docks in ATS; drive-back resets; live map</td><td class="status s-ok">done</td></tr>
+    <tr><td>Coached mode in ATS: arrow-key steering, ↑/↓ direction, fading help</td><td class="status s-ok">done</td></tr>
+    <tr><td>Coach adapts λ to skill (sim); beats tuned fading schedule</td><td class="status s-ok">done</td></tr>
+    <tr><td>Real painted bay capture, one-person pilot runner, learner fit from logs</td><td class="status s-ok">built, untried in game</td></tr>
+    <tr><td>Coach that also sees the learner's steering (to beat MIA)</td><td class="status s-wip">training</td></tr>
+    <tr><td>Expert to ≥ 95% success in sim</td><td class="status s-wip">training</td></tr>
+    <tr><td>Find the cause of the coached-run drive-back jackknife</td><td class="status s-todo">next ATS session</td></tr>
+    <tr><td>One-person pilot (pre → 15 coached → post), fit learner model, retrain coach</td><td class="status s-todo">needs a session</td></tr>
+    <tr><td>Skill belief from pilot data for deployment</td><td class="status s-todo">needs pilot data</td></tr>
+    <tr><td>Windows rig with wheel and force feedback; custom alley-dock map</td><td class="status s-todo">needs hardware</td></tr>
+    <tr><td>Three-arm study (L2C, RBF, MIA), 5–10 novices per arm</td><td class="status s-todo">needs participants</td></tr>
+    <tr><td>Research-use licence from SCS Software</td><td class="status s-todo">pending</td></tr>
+  </tbody>
+</table></div>
+
+<h2><span class="n">6</span>References</h2>
+<ol class="refs">
+  <li>Wang et al. <i>AI Coaching for Accelerating Human Skill Development with Reinforcement Learning.</i> CoRL 2026. arXiv 2606.25337.</li>
+  <li>Salmoni, Schmidt &amp; Walter. <i>Knowledge of results and motor learning: a review and critical reappraisal.</i> Psychological Bulletin, 1984.</li>
+  <li>Guadagnoli &amp; Lee. <i>Challenge point: a framework for conceptualizing the effects of various practice conditions in motor learning.</i> J. Motor Behavior, 2004.</li>
+  <li>Winstein, Pohl &amp; Lewthwaite. <i>Effects of physical guidance and knowledge of results on motor learning.</i> RQES, 1994.</li>
+  <li>SCS Software. <i>Telemetry and Input SDK 1.16.</i></li>
+</ol>
+
+<footer>
+  All simulated results use simulated learners under our assumed models; they say nothing about people yet. Figures are generated
+  from logged data by <code>docs/make_figures.py</code>.
+</footer>
+</div>
