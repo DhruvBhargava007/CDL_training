@@ -1,6 +1,8 @@
 """Held-out evaluation of a steering policy (trained expert or the lofisim planner), one attempt per env.
 
 python -m rl.expert.evaluate --expert data/models/expert.pt --n 2048 --rig mix --speed mix --seed 1000
+python -m rl.expert.evaluate --expert data/models/deploy/expert.ts --scenario scenarios/<bay>.yaml --n 256
+    (any scenario YAML; --rig then defaults to "scenario": that spec's rig, with the training creep/steer-rate ranges)
 """
 import argparse
 import json
@@ -75,21 +77,40 @@ def policy_from(path):
     return lambda adapter, obs: f(obs)
 
 
+def scenario_ranges(path=None):
+    """The spec's rig (L1, hitch, L2, max steer fixed) with RigMixture's steer-rate, creep and timing ranges."""
+    from lofisim.kinematics import ParamRanges
+    from lofisim.scenario import DEFAULT, load_scenario
+    from rl.rigs import RigMixture
+    rig, m = load_scenario(path or DEFAULT).spec["rig"], RigMixture()
+    ms = rig["max_steer"]
+    return ParamRanges.nominal(rig, steer_rate=tuple(v * ms for v in m.steer_rate_norm), creep_rev=m.creep_rev,
+                               creep_fwd=m.creep_fwd, speed_tau=m.speed_tau, accel_max=m.accel_max,
+                               shift_delay=m.shift_delay)
+
+
 def main(argv=None):
     from rl.adapter import DockAdapter
     ap = argparse.ArgumentParser()
     ap.add_argument("--expert", default="planner")
     ap.add_argument("--n", type=int, default=2048)
     ap.add_argument("--speed", choices=["human", "skill", "mix"], default="mix")
-    ap.add_argument("--rig", choices=["mix", "53", "28", "vnl", "hull"], default="mix")
+    ap.add_argument("--rig", choices=["mix", "53", "28", "vnl", "hull", "scenario"], default=None,
+                    help="default: mix, or scenario when --scenario is given")
+    ap.add_argument("--scenario", help="scenario YAML (default: lofisim's, scenarios/alley_dock_v1.yaml)")
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--rules", choices=["recover", "terminate"], default="recover")
     ap.add_argument("--theta", type=float, help="fixed driver skill for the SkillGear gear model")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     from rl.rigs import RigMixture
-    ranges = RigMixture() if a.rig == "mix" else RigMixture.only(a.rig)
-    ad = DockAdapter(a.n, seed=a.seed, rigs=True, ranges=ranges, speed=a.speed, rules=a.rules)
+    a.rig = a.rig or ("scenario" if a.scenario else "mix")
+    kw = {"scenario": a.scenario} if a.scenario else {}
+    if a.rig == "scenario":
+        ranges = scenario_ranges(a.scenario)
+    else:
+        ranges = RigMixture() if a.rig == "mix" else RigMixture.only(a.rig)
+    ad = DockAdapter(a.n, seed=a.seed, rigs=True, ranges=ranges, speed=a.speed, rules=a.rules, **kw)
     if a.theta is not None:
         ad.set_theta(torch.full((a.n,), a.theta, device=ad.device))
     o = run_episodes(ad, policy_from(a.expert))
