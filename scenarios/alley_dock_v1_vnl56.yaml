@@ -11,6 +11,7 @@ rig:
   tractor: {L1: 5.633, hitch_offset: 0.272, front_overhang: 1.4, rear_overhang: 1.0, width: 2.6}
   trailer: {L2: 11.065, front_overhang: 0.9, rear_overhang: 3.05, width: 2.6}  # overhangs/widths: not measured
   max_steer: 0.698
+  calibrated: true  # deploy keeps these fitted values over the raw config geometry
 yard: {polygon: [[-25, -20], [50, -20], [50, 40], [-25, 40]]}  # 40 (was 32): room for pull-ups
 box: {opening_center: [0, 0], into_yaw: 0.0, width: 3.7, depth: 18.0}  # into_yaw: direction from opening to back
 cones:

@@ -308,3 +308,16 @@ def test_rearm_waits_for_release_from_previous_session(world):
     with pytest.raises(Abort):  # someone else holds the arm: fail at once
         world.driver().arm(timeout=5.0)
     d3.close()
+
+
+def test_dockobs_keeps_calibrated_rig_over_config():
+    import yaml
+
+    from deploy.dock import DockObs
+    from pathlib import Path
+    spec = yaml.safe_load(Path("scenarios/alley_dock_v1_vnl56_virtual_20261126_113924.yaml").read_text())
+    assert spec["rig"]["calibrated"] is True
+    raw = {**spec, "rig": {**spec["rig"], "calibrated": False}}
+    cal = DockObs(spec, {})
+    assert abs(cal.rig_obs["L1"] - 5.633) < 1e-4 and abs(cal.rig_obs["L2"] - 11.065) < 1e-4
+    DockObs(raw, {})  # no configs: falls back to the spec without error

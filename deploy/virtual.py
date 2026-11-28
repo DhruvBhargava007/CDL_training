@@ -54,9 +54,11 @@ def anchor(base: dict, st, configs: dict, stamp: str, max_hitch=0.0524, max_stee
     start = spec["start"]
     ox, oz, oyaw = origin_for(start["tractor_rear_axle"], start["tractor_yaw"], st.x, st.z, st.yaw)
     rp = rig_params(configs)
-    spec["rig"]["tractor"]["L1"] = round(rp["L1"], 4)
-    spec["rig"]["tractor"]["hitch_offset"] = round(rp["hitch_offset"], 4)
-    spec["rig"]["trailer"]["L2"] = round(rp["L2"], 4)
+    spec["rig"]["config_raw"] = {k: round(rp[k], 4) for k in ("L1", "hitch_offset", "L2")}
+    if not spec["rig"].get("calibrated"):  # a calibrated base keeps its fitted values
+        spec["rig"]["tractor"]["L1"] = round(rp["L1"], 4)
+        spec["rig"]["tractor"]["hitch_offset"] = round(rp["hitch_offset"], 4)
+        spec["rig"]["trailer"]["L2"] = round(rp["L2"], 4)
     if max_steer is not None:
         spec["rig"]["max_steer"] = max_steer
     start["hitch"] = float(st.hitch)

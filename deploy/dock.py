@@ -49,12 +49,14 @@ class DockObs:
         from lofisim.env import OBS, DockEnv
         from lofisim.kinematics import ParamRanges
         rig = {**spec["rig"], "tractor": dict(spec["rig"]["tractor"]), "trailer": dict(spec["rig"]["trailer"])}
-        try:
-            rp = rig_params(configs)
-            rig["tractor"]["L1"], rig["tractor"]["hitch_offset"], rig["trailer"]["L2"] = \
-                rp["L1"], rp["hitch_offset"], rp["L2"]
-        except (KeyError, ValueError):
-            pass  # keep the spec's
+        # rig.calibrated: true -> the spec holds fitted (sysID) values; keep them over the raw config geometry
+        if not spec["rig"].get("calibrated"):
+            try:
+                rp = rig_params(configs)
+                rig["tractor"]["L1"], rig["tractor"]["hitch_offset"], rig["trailer"]["L2"] = \
+                    rp["L1"], rp["hitch_offset"], rp["L2"]
+            except (KeyError, ValueError):
+                pass  # keep the spec's
         if max_steer is not None:
             rig["max_steer"] = max_steer
         self.spec = {**spec, "rig": rig}

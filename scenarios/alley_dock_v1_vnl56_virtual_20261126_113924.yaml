@@ -19,6 +19,7 @@ rig:
     rear_overhang: 3.05
     width: 2.6
   max_steer: 0.698
+  calibrated: true
 yard:
   polygon:
   - - -25
