@@ -137,14 +137,17 @@ def calibration_fig():
 def sweep_fig():
     R = ROOT / "data/runs/coach_v2"
     fig, axs = plt.subplots(1, 2, figsize=(9.5, 3.2), sharey=False)
-    for ax, f, ttl in ((axs[0], "sweep_paper.json", "paper-style skill model"),
-                       (axs[1], "sweep_guidance.json", "guidance skill model (ours)")):
-        res = json.loads((R / f).read_text())
+    final = {}
+    for f in sorted((R / "sweep_stopaware").glob("band_*.json")):
+        final.update(json.loads(f.read_text())["results"])
+    for ax, res, ttl in ((axs[0], json.loads((R / "sweep_paper.json").read_text()), "paper-style skill model"),
+                         (axs[1], final, "guidance skill model (ours)")):
         bands = {}
         for k, v in res.items():
             band, lam = k.split("|")
             bands.setdefault(band, []).append((float(lam), v["gain"]))
-        for (band, pts), col in zip(bands.items(), (LAM, ACCENT, TRACTOR)):
+        order = sorted(bands.items(), key=lambda kv: eval(kv[0])[0])
+        for (band, pts), col in zip(order, (LAM, ACCENT, TRACTOR)):
             pts.sort()
             x, y = zip(*pts)
             lo, hi = eval(band)
@@ -160,11 +163,10 @@ def sweep_fig():
 
 
 def eval_fig():
-    F = ROOT / "data/runs/coach_v2/final"
+    F = ROOT / "data/runs/coach_v2/final_stopaware"
     rows = []
-    for name, label in (("none", "no help"), ("l2c_old", "old L2C coach"), ("rbf", "RBF fade (tuned)"),
-                        ("l2c_ppo_only", "L2C v2, PPO only"), ("wmia", "MIA, state only"),
-                        ("l2c_v2", "L2C v2"), ("mia", "MIA, sees input")):
+    for name, label in (("none", "no help"), ("rbf_tuned", "RBF fade (tuned)"), ("wmia", "MIA, state only"),
+                        ("l2c_v2", "L2C v2"), ("mia", "MIA, sees input"), ("l2c_v3", "L2C v3")):
         p = F / f"{name}.json"
         if not p.exists():
             continue
@@ -173,8 +175,8 @@ def eval_fig():
     fig, axs = plt.subplots(1, 2, figsize=(9.5, 3.4), gridspec_kw={"width_ratios": [1.1, 1]})
     ax = axs[0]
     y = np.arange(len(rows))
-    pal = {"no help": "#9aa5ae", "old L2C coach": "#8fb3d9", "RBF fade (tuned)": ACCENT, "L2C v2, PPO only": TRACTOR,
-           "MIA, state only": "#5c9e6e", "L2C v2": LAM, "MIA, sees input": "#2e5e3e"}
+    pal = {"no help": "#9aa5ae", "RBF fade (tuned)": ACCENT, "MIA, state only": "#5c9e6e", "L2C v2": TRACTOR,
+           "MIA, sees input": "#2e5e3e", "L2C v3": LAM}
     cols = [pal[r[0]] for r in rows]
     ax.barh(y, [r[1] for r in rows], xerr=[r[2] for r in rows], color=cols, height=0.6, error_kw={"lw": 0.8})
     ax.set_yticks(y, [r[0] for r in rows])

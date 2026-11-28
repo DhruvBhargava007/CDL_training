@@ -82,9 +82,9 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
   <i>Learning to Coach</i> (L2C; Wang et al., CoRL 2026), which taught people to race drones, to this task. A learner drives in
   American Truck Simulator (ATS); a reinforcement-learning expert's steering is blended into theirs with weight λ, and a learned
   coach lowers λ as their skill rises. Expert and coach are trained in our own vectorised simulator, calibrated to ATS to within
-  3 cm, then run in the game through native SDK plugins. So far the expert docks in ATS without pull-ups, the full coached loop runs
-  in the game with keyboard steering, and in simulation the coach adapts λ to skill and beats a tuned fading schedule. It ties a
-  minimal-intervention baseline. No human study has been run yet.
+  3 cm, then run in the game through native SDK plugins. So far the expert docks in ATS without pull-ups and in 99% of randomised
+  sim attempts, the full coached loop runs in the game with keyboard steering, and in simulation the coach adapts λ to skill, beats a
+  tuned fading schedule by 0.036 skill, and ties a minimal-intervention baseline. No human study has been run yet.
 </section>
 
 <h2><span class="n">1</span>System</h2>
@@ -177,8 +177,15 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
 <h3>Coach</h3>
 <p>
   The coach outputs λ ∈ [0, 1] for steering only, holds it for 1 s, and is rewarded with the <i>expected</i> skill gain at each
-  segment event. Using the expectation cuts the variance of a sparse ±0.1 reward. Pure PPO learned the right trend but plateaued (Fig. 5).
-  The final coach was warm-started by imitating a state-only minimal-intervention rule, then fine-tuned with PPO.
+  segment event. Using the expectation cuts the variance of a sparse ±0.1 reward. Pure PPO learned the right trend but plateaued, so
+  coaches are warm-started by imitating a minimal-intervention rule, then fine-tuned with PPO. Coach v2 sees the scenario state and θ.
+  Coach v3 also sees the learner's own steering command, the signal minimal-intervention assistance (MIA) reacts to.
+</p>
+<h3>Simulated driver's gear timing</h3>
+<p>
+  The novice gear model stopped too late, coasted past the end of the box and never eased forward, so about 28% of simulated attempts
+  timed out whatever the steering did. That capped any steering policy near 72% success. The fixed model stops early enough to coast to
+  depth and eases forward after an overshoot; novice error stays in pull-up timing. All results below use the fixed model.
 </p>
 
 <h2><span class="n">3</span>Results</h2>
@@ -201,8 +208,9 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
 <figure class="wide">
   <div class="plate"><img src="assets/sim_expert.png" alt="Top-down simulator render of the expert backing the trailer into the box"></div>
   <figcaption><b>Figure 2.</b> The expert in <code>lofisim</code>: tractor (blue) and trailer (grey) outlines along one episode. On the
-  study rig it docks in 84% of 1024 randomised sim attempts, with 0.47 pull-ups per attempt and no jackknifes. Most failures are
-  timeouts. The 95% target is not yet met.</figcaption>
+  study rig the fine-tuned expert v2 docks in 99.4% of 1024 randomised sim attempts with novice gear timing (99.9% with mixed timing,
+  100% with the scripted driver) and no jackknife warnings. Every training rig is at 95.5% or better. The earlier 84% came from the gear
+  bug, not from steering.</figcaption>
 </figure>
 
 <figure class="wide">
@@ -222,17 +230,19 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
 <figure class="wide">
   <div class="plate"><img src="assets/sweep.png" alt="Skill gain against constant lambda for three skill bands under two skill models"></div>
   <figcaption><b>Figure 4.</b> Why the first coach never adapted. Skill gain over 600 s of practice at a constant λ, for three starting
-  skill bands (2048 simulated learners each; circles mark the best λ). Left: with the paper-style skill rule, full help is best or tied
-  everywhere. Right: with the guidance term, novices do best near λ = 0.5, intermediates near 0.1–0.25, experts near 0, and full help is
-  worst.</figcaption>
+  skill bands (2048 to 8192 simulated learners each; circles mark the best λ). Left: with the paper-style skill rule, full help is best or
+  tied everywhere. Right: with the guidance term and fixed gear timing, novices do best near λ = 0.75, intermediates near 0.25–0.5, experts
+  at 0, and full help is worst.</figcaption>
 </figure>
 
 <figure class="wide">
   <div class="plate"><img src="assets/coach_eval.png" alt="Bar chart of skill gain by coaching scheme and lines of lambda against skill"></div>
   <figcaption><b>Figure 5.</b> Simulated 40-minute practice sessions (5 seeds × 2048 learners, starting skill 0–0.5, 95% CI). Left: skill
-  gain. Right: mean λ per segment against skill. L2C v2 gains 0.688 ± 0.002, ahead of the tuned fading schedule (+0.035, paired) and of
-  no help (+0.066). It is level with state-only MIA and 0.005 behind MIA that reads the learner's raw input, which the coach cannot see.
-  The coaches see true skill here; in deployment they will use an estimate, so these numbers are an upper bound.</figcaption>
+  gain. Right: mean λ per segment against skill. L2C v3 gains 0.719 ± 0.004: +0.084 over no help, +0.036 over the tuned fading schedule,
+  +0.006 over state-only MIA and +0.005 over v2 (paired, all significant). Against MIA it is a tie, +0.001 ± 0.003. In this simulator MIA
+  already keeps 98–99% of the practice credit and our learner's main error is the one MIA corrects step by step, so there is little left
+  to gain. Separating the two needs a learner model fitted to real data. The coaches see true skill here; in deployment they will use an
+  estimate, so these numbers are an upper bound.</figcaption>
 </figure>
 
 <h2><span class="n">4</span>Assumptions</h2>
@@ -245,6 +255,7 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
     <tr><td>Penalties and rescue thresholds (60° warning, 4 pull-ups, 180 s, 80°)</td><td>CDL-style scoring; the numbers are guesses</td><td>Pilot data and manual review of attempts</td></tr>
     <tr><td>Coach sees true θ in sim</td><td>Standard L2C training setup</td><td>Deployment uses a belief over θ; fit its likelihoods from pilot data</td></tr>
     <tr><td>Warm start from a minimal-intervention rule</td><td>Pure PPO plateaued on the weak, delayed reward</td><td>Ablation reported (PPO-only row, Fig. 5)</td></tr>
+    <tr><td>Simulated drivers stop in time and ease forward after overshooting the box</td><td>Without it 28% of attempts deadlock regardless of steering</td><td>Pilot logs: how often real novices overshoot and recover</td></tr>
     <tr><td>Keyboard instead of a wheel; virtual dock</td><td>Mac-only setup for now</td><td>Windows rig with wheel and a painted bay or custom map</td></tr>
     <tr><td>Trailer overhangs and widths from spec, not measured</td><td>Telemetry has no body extents</td><td>Measure in game; affects encroachment only</td></tr>
   </tbody>
@@ -260,8 +271,9 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
     <tr><td>Coached mode in ATS: arrow-key steering, ↑/↓ direction, fading help</td><td class="status s-ok">done</td></tr>
     <tr><td>Coach adapts λ to skill (sim); beats tuned fading schedule</td><td class="status s-ok">done</td></tr>
     <tr><td>Real painted bay capture, one-person pilot runner, learner fit from logs</td><td class="status s-ok">built, untried in game</td></tr>
-    <tr><td>Coach that also sees the learner's steering (to beat MIA)</td><td class="status s-wip">training</td></tr>
-    <tr><td>Expert to ≥ 95% success in sim</td><td class="status s-wip">training</td></tr>
+    <tr><td>Expert v2 at ≥ 95% sim success on every training rig (gear bug found and fixed)</td><td class="status s-ok">done</td></tr>
+    <tr><td>Coach v3 sees the learner's steering; deployable file wired into the ATS loop</td><td class="status s-ok">done, ties MIA</td></tr>
+    <tr><td>Test expert v2 and coach v3 in ATS</td><td class="status s-todo">next ATS session</td></tr>
     <tr><td>Find the cause of the coached-run drive-back jackknife</td><td class="status s-todo">next ATS session</td></tr>
     <tr><td>One-person pilot (pre → 15 coached → post), fit learner model, retrain coach</td><td class="status s-todo">needs a session</td></tr>
     <tr><td>Skill belief from pilot data for deployment</td><td class="status s-todo">needs pilot data</td></tr>

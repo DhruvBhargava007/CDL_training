@@ -9,9 +9,9 @@ with Reinforcement Learning* (CoRL 2026), which coached drone racing. Here the d
 and the coach are trained with RL in our own lightweight simulator, calibrated against ATS telemetry, then deployed
 back into ATS.
 
-> Status: research prototype. Sim, calibration, expert, deployment loop and fading-assistance baselines all work.
-> In ATS the expert docks and resets by itself. The learned (L2C) coach does not yet adapt its help to skill, and
-> no human pilot data has been collected.
+> Status: research prototype. Sim, calibration, expert, deployment loop and coaching all work. In ATS the expert
+> docks and resets by itself. In simulation the learned coach (v3) adapts λ to skill, beats tuned fading (RBF) by
+> 0.036 skill and ties MIA. No human pilot data has been collected yet. Project page: [`docs/index.html`](docs/index.html).
 
 ---
 
@@ -99,7 +99,10 @@ back into ATS.
 - **Learner model:** expert action + Boltzmann-style noise and a systematic wrong-way bias at low skill θ.
   Skill evolves by a hybrid PFA (performance factor analysis) model with sigmoid up- and down-skill
   probabilities per segment.
-- **Coach:** PPO on λ ∈ [0, 1], steering only, rewarded by surrogate Δθ.
+- **Skill model:** hybrid PFA plus a guidance term: each update scales with the learner's own control share
+  (1 − mean λ^p)^κ, so full help teaches nothing (`rl/coach/RESULTS.md`).
+- **Coach:** PPO on λ ∈ [0, 1], steering only, held 1 s, rewarded by expected Δθ, warm-started from an MIA rule.
+  v3 also sees the learner's steering command (`data/models/deploy/coach_v3.ts`).
 - **Baselines:** rule-based fading (RBF, λ 0.8 → 0 over attempts) and minimally invasive assistance (MIA).
 - **Blending:** `deploy.blend` mixes the two steering commands at game frame rate, with rate limits and
   direction-change fades so λ never steps.
@@ -193,8 +196,8 @@ Conventions: SI units; SCS world is Y-up, projected to the x–z plane; hitch an
 wrapped to (−π, π].
 
 ## Known limitations and next steps
-- The learned L2C coach barely adapts λ to skill yet. RBF and MIA are the working baselines. Next: a denser
-  reward, and fitting the learner model and skill likelihoods to pilot data.
+- The learned coach ties MIA in simulation; separating them needs a learner model fitted to pilot data
+  (`rl.learner.fit`, `study.pilot`). Expert v2 (`expert_v2.ts`, 99% sim success) and coach v3 are not yet tried in ATS.
 - In coached mode the learner steers and, with `--direction keys`, chooses forward / reverse / stop with the
   arrow keys; the speed is a fixed creep and the autopilot does the gear shifts. Planned: full wheel and pedals
   (variable speed) on the Windows rig.
