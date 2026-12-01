@@ -11,11 +11,23 @@ Rules (CLAUDE.md "The scenario"): rules="recover" (default) scores penalties and
 pre-2026-11-25 behaviour (a failure ends the segment). The scorer's status "failed" means: bring the rig back to
 scorer.reset_checkpoint, then resume() (a rescue with recover, a failure with terminate).
 
+Dock from anywhere (2026-11-30): every attempt starts wherever the truck stands. The route phase plans a route
+(lofisim.route via deploy.route_drive) to the set-up pose (the spec's start, where the expert was trained) and
+drives it with the route tracker: deploy.expert steers with the tracker only; deploy.coach blends the learner with
+the tracker's steering (the tracker is the "expert" until the handoff). Direction: the tracker's legs, or with
+--direction keys the learner's keys (driving against the route direction -> replan from where they stop). Replans:
+more than max_dev (1.5 m) off the path, a stalled or folding leg, or (autopilot) arriving outside the handoff
+tolerance. At the handoff the expert policy takes over (phase "attempt"). Rows carry cmd.route (1 / 0), which puts
+ats_bridge.scorer in route mode: C0 = where the attempt began, C1 = set-up done, C2 / C3 unchanged; route-phase
+direction changes are not pull-ups and the time limit counts from the set-up. The expert's own observation keeps
+its training checkpoints (trailer swing, rear in the box), counted from the handoff (DockObs.handoff).
+
 Resets:
-  reset="drive" (default)  no quickload. Every attempt starts with a drive-back to C0 (deploy.reposition), and
-                      a rescue (or, with terminate, a failure) drives back to the pose recorded when the last
-                      checkpoint was crossed (straightened), then the attempt continues (scorer.resume(), new
-                      `segment`). The drive-back rows are logged with the old segment number and phase
+  reset="drive" (default)  no quickload and no drive-back between attempts: the next attempt routes from where
+                      the last one ended. A rescue (or, with terminate, a failure) drives the route back to the
+                      set-up pose (--driveback route, default; --driveback legacy = deploy.reposition to the pose
+                      recorded at the last checkpoint, straightened), then the attempt continues (scorer.resume(),
+                      new `segment`). The drive-back rows are logged with the old segment number and phase
                       "reposition"; the scorer ignores them, so offline rescoring agrees.
   reset="quickload"   (alias "start", the old default) quicksave at C0 once; every attempt starts by quickloading C0.
                       terminate: a failure ends the attempt. recover: rescues still drive back.
@@ -36,6 +48,7 @@ import torch
 from ats_bridge.geometry import rig_params, wrap
 from ats_bridge.scorer import Rig, Scorer, to_local
 
+from . import route_drive as RD
 from .ats_driver import Abort, Driver, DriverConfig, QuickSlot
 from .virtual import geofence, load_slot, start_pose_world, store_slot
 
@@ -67,6 +80,52 @@ class DockObs:
         p = self.env.params
         self.rig_obs = {"L1": float(p.L1[0]), "hitch_offset": float(p.hitch_offset[0]), "L2": float(p.L2[0]),
                         "max_steer": float(p.max_steer[0])}
+        # "legacy": the scorer's checkpoints are the expert's (no route phase); "route": routing to the set-up;
+        # "dock": after the handoff, the expert's training checkpoints counted from there (self.cp, self.t0)
+        self.mode, self.cp, self.t0 = "legacy", 1, 0.0
+        # slot-shape experts (contract expert_v3: rl.export keys + lofisim.multi.LAYOUT_OBS) also need the layout
+        # features; load_expert() turns this on when the expert declares them
+        self.need_layout, self._layout = False, None
+        self.need_rays = False  # contract expert_v4: + lofisim.rays.RAY_KEYS (obstacle clearance rays)
+
+    def layout_obs(self):
+        """dict of the 7 lofisim.multi.LAYOUT_OBS values for the current state (static slot/yard features from the
+        spec, incl. obstacles_world via lofisim.scenario.obstacles_of, plus obstacle and yard clearance)."""
+        if self._layout is None:
+            from lofisim.multi import LayoutObs
+            self._layout = LayoutObs(self.spec)
+        return self._layout.as_dict(self.env.state, self.env.params)
+
+    def ray_obs(self):
+        """dict of the lofisim.rays.RAY_KEYS values (spec obstacles incl. obstacles_world, the yard line)."""
+        from lofisim.rays import RAY_KEYS, scenario_ray_features
+        v = scenario_ray_features(self.env.sc, self.env.state, self.env.params)[0].tolist()
+        return dict(zip(RAY_KEYS, v))
+
+    def route(self):
+        self.mode, self.cp = "route", 1
+
+    def handoff(self, t, keep_time=False):
+        """The expert takes over at scorer time t: its C1 (trailer swing) / C2 (rear in the box) count from here."""
+        if not (keep_time and self.mode == "dock"):
+            self.t0 = t
+        self.mode, self.cp = "dock", 1
+
+    def _advance(self):
+        """Expert-side checkpoints, as lofisim.DockEnv.step (monotonic; a rescue pose may satisfy several)."""
+        e, sc = self.env, self.env.sc
+        cps, st = sc.spec["checkpoints"], sc.spec["start"]
+        yaw0 = st["tractor_yaw"] + st["hitch"]
+        toward = 1 if math.remainder(sc.into_yaw + math.pi - yaw0, 2 * math.pi) >= 0 else -1
+        if self.cp == 1:
+            from lofisim.kinematics import trailer_yaw
+            from lofisim.kinematics import wrap as kwrap
+            if float(kwrap(trailer_yaw(e.state) - yaw0)[0]) * toward >= cps["C1"]["min_yaw_change"]:
+                self.cp = 2
+        if self.cp == 2:
+            err = sc.trailer_errors(e.state, e.params)
+            if float(err["depth"][0]) >= cps["C2"]["min_depth"] and abs(float(err["rear_u"][0])) < sc.box_width / 2:
+                self.cp = 3
 
     def reset(self, fresh=True):
         self.env.human.reset(torch.ones(1, dtype=torch.bool), fresh)
@@ -81,8 +140,16 @@ class DockObs:
         e = self.env
         e.state = self.scenario_state(st)
         e.gear = torch.tensor([st.gear])
-        e.time = torch.tensor([float(scorer.t)])
-        e.next_cp = torch.tensor([min(max(scorer.passed + 1, 1), 3)])
+        if self.mode == "legacy":
+            e.time = torch.tensor([float(scorer.t)])
+            e.next_cp = torch.tensor([min(max(scorer.passed + 1, 1), 3)])
+        elif self.mode == "route":
+            e.time = torch.tensor([0.0])
+            e.next_cp = torch.tensor([1])
+        else:
+            e.time = torch.tensor([max(float(scorer.t) - self.t0, 0.0)])
+            self._advance()
+            e.next_cp = torch.tensor([self.cp])
 
     def want(self):
         w = self.env.human()
@@ -91,7 +158,12 @@ class DockObs:
 
     def obs(self):
         v = self.env._obs()[0].tolist()
-        return {**dict(zip(self.keys, v)), **self.rig_obs}
+        out = {**dict(zip(self.keys, v)), **self.rig_obs}
+        if self.need_layout:
+            out.update(self.layout_obs())
+        if self.need_rays:
+            out.update(self.ray_obs())
+        return out
 
 
 # ---- steering policies -------------------------------------------------------
@@ -104,8 +176,9 @@ class ExpertSteer:
     def reset(self, attempt=1, total=1):
         self.e = 0.0
 
-    def control(self, obs, st, motion, ctx):
-        self.e = float(self.expert(obs))
+    def control(self, obs, st, motion, ctx, expert=None):
+        """expert: the route tracker's steering during the route phase (used instead of the policy)."""
+        self.e = float(self.expert(obs)) if expert is None else float(expert)
 
     def tick(self, st, dt):
         return self.e, {"cmd.expert": self.e}
@@ -120,26 +193,46 @@ def load_expert(spec, dock_obs=None):
     loader = getattr(ex, "load_expert", None)
     if loader is not None:
         return loader(spec)
+    from lofisim.multi import LAYOUT_OBS
+    from lofisim.rays import RAY_KEYS
     if str(spec).endswith(".ts"):
-        return ex.Expert(spec)
+        e = ex.Expert(spec)  # keys from the file's spec.json
+        if dock_obs is not None and any(k in LAYOUT_OBS for k in e.keys):
+            dock_obs.need_layout = True
+        if dock_obs is not None and any(k in RAY_KEYS for k in e.keys):
+            dock_obs.need_rays = True
+        return e
+    k = torch.load(spec, map_location="cpu", weights_only=True)
+    n_e, n_l = len(ex.EXPERT_KEYS), len(LAYOUT_OBS)
+    keys = list(ex.EXPERT_KEYS) + (list(LAYOUT_OBS) if k["obs_dim"] >= n_e + n_l else []) + \
+        (list(RAY_KEYS) if k["obs_dim"] == n_e + n_l + len(RAY_KEYS) else [])
+    if dock_obs is not None and len(keys) > n_e:
+        dock_obs.need_layout = True
+    if dock_obs is not None and len(keys) > n_e + n_l:
+        dock_obs.need_rays = True
     f = ex.load_expert_batched(spec)
-    keys = list(ex.EXPERT_KEYS)
     return lambda obs: float(f(torch.tensor([[float(obs[k]) for k in keys]]))[0])
 
 
 # ---- runner --------------------------------------------------------------------
 class DockRunner:
     def __init__(self, driver: Driver, spec, policy, out: Path, reset="drive", attempts=1, max_steer=None,
-                 show=print, ask=input, slot_file=None, rules="recover", reposition_cfg=None, direction=None):
-        """direction: None (the scripted HumanSpeed rule) or an object with reset() and want(st, auto) -> -1/0/+1,
-        polled every tick during the attempt (rescue and start drive-backs stay autopilot)."""
+                 show=print, ask=input, slot_file=None, rules="recover", reposition_cfg=None, direction=None,
+                 driveback="route", route_cfg=None, route_file=None):
+        """direction: None (the scripted HumanSpeed rule and the route's legs) or an object with reset() and
+        want(st, auto) -> -1/0/+1, polled every tick during the attempt (rescue drive-backs stay autopilot).
+        driveback: "route" (lofisim.route to the set-up pose, works from any pose) or "legacy" (deploy.reposition).
+        route_file: where to publish the planned route for ats_bridge.livemap (None: not published)."""
         reset = {"start": "quickload"}.get(reset, reset)
         if reset not in ("drive", "quickload", "checkpoint"):
             raise ValueError("reset must be drive, quickload or checkpoint")
         if rules not in ("recover", "terminate"):
             raise ValueError("rules must be recover or terminate")
+        if driveback not in ("route", "legacy"):
+            raise ValueError("driveback must be route or legacy")
         from .reposition import RepositionConfig
         self.rules, self.rcfg = rules, reposition_cfg or RepositionConfig()
+        self.driveback, self.route_cfg, self.route_file = driveback, route_cfg or RD.RouteDriveConfig(), route_file
         if None in (spec.get("world_origin") or {}).values() or not spec.get("world_origin"):
             raise Abort("scenario has no world_origin: anchor it with python -m deploy.virtual anchor")
         self.d, self.spec, self.policy, self.out = driver, spec, policy, Path(out)
@@ -161,8 +254,23 @@ class DockRunner:
         return math.dist((st.x, st.z), (x, z)) < tol and abs(wrap(st.yaw - yaw)) < yaw_tol
 
     def drive_to(self, name, tractor=None):
-        """Drive-back to checkpoint `name` (C0: the spec start; else the tractor pose recorded at the crossing).
-        Raises Abort if it does not get there."""
+        """Rescue drive-back for checkpoint `name`. route: to the set-up pose (the expert's handoff pose, = the
+        spec start) from any pose; legacy: deploy.reposition to C0 (the spec start) or to the tractor pose recorded
+        at the crossing, straightened. Raises Abort if it does not get there."""
+        if self.driveback == "route":
+            r = RD.drive_route(self.d, self.ctx, None, self.route_cfg, self.show, extra={"cmd.reposition": 1},
+                               route_file=self.route_file, name=f"set-up (rescue to {name})")
+            self.repositions.append(r)
+            self.d.stop(park=False)
+            if r["status"] != "ok":  # recover first: no route back (tight yard) -> pull forward, expert re-backs
+                pf = RD.pull_forward(self.d, self.ctx, self.route_cfg, self.show, extra={"cmd.reposition": 1})
+                self.repositions.append(pf)
+                if pf["status"] in ("ok", "no_room", "stuck"):  # no room either: the expert resumes in place
+                    if pf["status"] != "ok":
+                        self.show("  rescue: no route back and no room ahead; the expert resumes from here")
+                        pf = {**pf, "status": "resume_in_place"}
+                    return pf
+            return RD.require(r)
         from .reposition import Target, reposition, require
         p = self.ctx.env.params
         tgt = Target.start(self.ctx.spec, p) if name == "C0" or tractor is None else \
@@ -173,10 +281,10 @@ class DockRunner:
         return require(r)
 
     def go_to_start(self):
-        """Truck at C0, stopped; with reset quickload / checkpoint, the slot holds C0."""
+        """reset quickload / checkpoint: truck at the spec start, stopped, the slot holds C0. reset drive: nothing
+        (the attempt routes from wherever the truck is)."""
         d = self.d
         if self.reset == "drive":
-            self.drive_to("C0")
             return
         st = d.state()
         if self.at_start(st):
@@ -203,22 +311,22 @@ class DockRunner:
     def run(self):
         self.out.mkdir(parents=True, exist_ok=True)
         for n in range(1, self.attempts + 1):
-            n0 = len(self.repositions)
-            self._recorded_start(n)
-            self._start_reset = self.repositions[n0] if len(self.repositions) > n0 else None
+            if self.reset != "drive":
+                self._recorded_start(n)
             r = self.run_attempt(n)
             self.results.append(r)
             extra = (f"score {r['score']['total']:.2f}, {r['encroachments']} encroachments, {r['rescues']} rescues"
                      if "score" in r else f"{len(r['failures'])} failures")
-            self.show(f"attempt {n}: {r['outcome']} {r['time_s']:.1f} s, {r['pull_ups']} pull-ups, {extra}, "
+            ro = r.get("route") or {}
+            self.show(f"attempt {n}: {r['outcome']} {r['time_s']:.1f} s (set-up {r.get('setup_s') or 0:.1f} s, "
+                      f"{len(ro.get('plans', []))} route plan(s)), {r['pull_ups']} pull-ups, {extra}, "
                       f"resets {[round(x, 1) for x in r.get('reset_s', [])]}")
             if r.get("abort"):
                 break
         return self.results
 
     def _recorded_start(self, n):
-        """go_to_start with the drive-back recorded to attempt_NNN_start.parquet (kept on an abort too: a drive-back
-        that jackknifed in ATS on 2026-11-26 left no log)."""
+        """go_to_start (quickload modes) recorded to attempt_NNN_start.parquet (kept on an abort too)."""
         d = self.d
         rec = hasattr(d, "start_recording") and getattr(d, "tel", None) is not None
         if rec:
@@ -229,8 +337,30 @@ class DockRunner:
         finally:
             if rec:
                 with contextlib.suppress(Exception):
-                    d.save_recording(self.out / f"attempt_{n:03d}_start.parquet", notes="drive-back to C0",
+                    d.save_recording(self.out / f"attempt_{n:03d}_start.parquet", notes="reset to C0",
                                      attempt=n, scenario=self.spec["name"], phase="start_reset")
+
+    # ---- route phase ------------------------------------------------------------------------------------------
+    def _plan(self, route, extra=None):
+        """Plan from the current pose (truck stopped; the driver loop stays alive). Abort if no route."""
+        d, ctx, cfg = self.d, self.ctx, self.route_cfg
+        if len(route["plans"]) >= cfg.max_plans:
+            raise Abort(f"route to the set-up: gave up after {len(route['plans'])} plans ({route['replans']})")
+        s = ctx.scenario_state(d.state())
+        tp = d.clock()
+        path, info = RD.plan_alive(d, ctx.env.sc, ctx.env.params, s[0, :4], None, float(s[0, 5]), cfg,
+                                   extra={"cmd.route": 1, **(extra or {})})
+        info["clock_s"] = d.clock() - tp
+        info["from"] = [round(float(v), 3) for v in s[0, :4].tolist()]
+        info["legs_m"] = RD.summary_of(path)
+        route["plans"].append(info)
+        if path is None:
+            raise Abort(f"no route to the set-up pose from {info['from']} ({info['tries']}); move the truck or "
+                        "use --reset quickload")
+        self.show(f"  route to set-up: {len(info['legs_m'])} legs {info['legs_m']} (planned in "
+                  f"{info['plan_s']:.1f} s, margin {info['margin']})")
+        RD.publish(self.route_file, ctx.spec, path, RD.handoff_pose(ctx.spec), True, "route")
+        return RD.RouteFollower(path, ctx.env.params, cfg)
 
     def run_attempt(self, n):
         d, ctx, pol = self.d, self.ctx, self.policy
@@ -243,33 +373,97 @@ class DockRunner:
         seg, events, resets, abort = [0], [], [], None
         poses = {}  # checkpoint id -> tractor pose (scenario frame) when it was crossed
         drives = []
+        route = {"plans": [], "replans": [], "handoff_error": None, "handoff_t": None}
+        phase = ["route"]
+        rcfg = self.route_cfg
 
         def on_row(r):
             r["segment"] = seg[0]
-            r["phase"] = {"running": "attempt", "failed": "reposition"}.get(scorer.status, "end")
+            r["phase"] = {"running": "route" if phase[0] == "route" else "attempt",
+                          "failed": "reposition"}.get(scorer.status, "end")
             evs = scorer.feed(r) if scorer.status == "running" else []
             r["event"] = ";".join(e.get("id") or e.get("reason") or e["kind"] for e in evs) or None
             events.extend(evs)
 
-        d.hooks = [on_row]
-        d.tel.logging = True
-        d.start_recording()
         every = max(1, round(CONTROL_DT * d.cfg.rate))
         k, motion = 0, 0
         try:
+            d.stop(park=False)
+            ctx.route()
+            d.hooks = [on_row]
+            d.tel.logging = True
+            d.start_recording()
+            fol = self._plan(route)
+            pending, against, retries = None, False, 0
+            r_steer, speed, route_dir = 0.0, None, 0
             while scorer.status == "running":
                 st = d.state()
                 if src is not None:  # the learner's lever; the driver stops before any gear change
                     motion = int(src.want(st, motion))
                 if k % every == 0:
                     ctx.update(st, scorer)
-                    if src is None:
-                        motion = ctx.want()
+                    if phase[0] == "route":
+                        if fol.t > fol.limit:  # per plan, scaled with its length (route_drive.time_limit)
+                            raise Abort(f"route to the set-up took over {fol.limit:.0f} s")
+                        r = fol.update(ctx.env.state)
+                        still = abs(st.v) < 0.05
+                        if src is not None and not r["done"] and r["dir"] and motion == -r["dir"] and \
+                                st.v * motion > 0.1:
+                            against = True  # the learner drives against the route: replan once they stop
+                        if pending is None and r["replan"]:
+                            pending = r["replan"]
+                        if pending is None and against and still and motion == 0:
+                            pending = "learner drove against the route direction"
+                        if pending is not None and (src is None or (still and motion == 0)):
+                            if against:
+                                pending = "learner drove against the route direction"
+                            self.show(f"  route to set-up: replan ({pending})")
+                            route["replans"].append(pending)
+                            d.stop(park=False, extra={"cmd.route": 1, "cmd.want": 0})
+                            fol = self._plan(route)
+                            pending, against = None, False
+                            continue
+                        if r["done"]:
+                            hand = src is not None
+                            if src is None:
+                                if not still:
+                                    motion, speed = 0, None
+                                else:
+                                    err = RD.goal_error(ctx.env.state, RD.handoff_pose(ctx.spec))
+                                    hand = RD.within(err, rcfg.handoff_tol) or retries >= rcfg.handoff_retries
+                                    if not hand:
+                                        retries += 1
+                                        pending = f"arrived off the set-up pose {RD._err(err)}"
+                                        continue
+                            if hand:
+                                err = RD.goal_error(ctx.env.state, RD.handoff_pose(ctx.spec))
+                                route["handoff_error"], route["handoff_t"] = RD._err(err), scorer.t
+                                self.show(f"  handoff to the expert at {scorer.t:.1f} s, error {route['handoff_error']}")
+                                phase[0] = "dock"
+                                RD.publish(self.route_file, ctx.spec, None, RD.handoff_pose(ctx.spec), False, "dock")
+                                ctx.handoff(scorer.t)
+                                ctx.reset(True)
+                                ctx.update(st, scorer)
+                        else:
+                            r_steer, speed = r["steer"], min(r["speed"], d.cfg.creep)
+                            route_dir = r["dir"]
+                            if src is None:
+                                motion = r["dir"]
+                    if phase[0] == "dock":
+                        speed = None
+                        if src is None:
+                            motion = ctx.want()
+                        else:
+                            ctx.env.want = torch.tensor([motion])  # obs "wanted_gear" follows the learner
+                        pol.control(ctx.obs(), st, motion, ctx)
                     else:
-                        ctx.env.want = torch.tensor([motion])  # obs "wanted_gear" follows the learner
-                    pol.control(ctx.obs(), st, motion, ctx)
+                        ctx.env.want = torch.tensor([motion])
+                        pol.control(ctx.obs(), st, motion, ctx, expert=r_steer)
                 steer, extra = pol.tick(st, 1 / d.cfg.rate)
-                d.tick(steer, motion, extra={**extra, "cmd.want": motion})
+                routing = phase[0] == "route"
+                d.tick(steer, motion, speed=speed,
+                       extra={**extra, "cmd.want": motion, "cmd.route": int(routing),
+                              **({"cmd.route_dir": route_dir} if routing else {})})
                 k += 1
                 for e in events:
                     self.show(f"  {e['t']:6.1f}s {e['kind']} {e.get('id') or e.get('reason')}")
@@ -283,7 +477,7 @@ class DockRunner:
                 events.clear()
                 if scorer.status == "failed":
                     to = scorer.reset_checkpoint
-                    if self.reset == "checkpoint":
+                    if self.reset == "checkpoint" and self.slot.holds is not None:
                         d.stop(park=True)
                         sec, _ = self.slot.load(self.slot.holds)
                     elif self.reset == "quickload" and self.rules == "terminate":
@@ -298,6 +492,11 @@ class DockRunner:
                     scorer.resume()
                     seg[0] += 1
                     ctx.reset(False)
+                    # the rig is back at the set-up pose (or a checkpoint pose): the expert drives from here
+                    ctx.handoff(scorer.t, keep_time=True)
+                    if phase[0] == "route":
+                        route["handoff_t"] = scorer.t
+                    phase[0] = "dock"
                     pol.reset(attempt=n, total=self.attempts)
                     if src is not None:
                         src.reset()
@@ -311,7 +510,7 @@ class DockRunner:
             result["outcome"], result["abort"] = "aborted", abort.reason
         result["reset_s"] = resets
         result["repositions"] = drives
-        result["start_reset"] = getattr(self, "_start_reset", None)
+        result["route"] = route
         result["reset_policy"] = self.reset
         base = self.out / f"attempt_{n:03d}"
         path = d.save_recording(base.with_suffix(".parquet"), notes=f"deploy {type(pol).__name__}", attempt=n,
@@ -345,6 +544,9 @@ def add_args(ap):
                     help="drive: drive-back resets (default); quickload (= start): quickload C0 at each attempt; "
                          "checkpoint: quicksave/quickload at C1 and C2 too")
     ap.add_argument("--rules", choices=("recover", "terminate"), default="recover")
+    ap.add_argument("--driveback", choices=("route", "legacy"), default="route",
+                    help="rescue drive-back: route (lofisim.route to the set-up pose, from any pose; default) or "
+                         "legacy (deploy.reposition to the last checkpoint pose)")
     ap.add_argument("--creep", type=float, default=1.0)
     ap.add_argument("--speed-cap", type=float, default=2.0)
     ap.add_argument("--max-pedal", type=float, default=0.5)

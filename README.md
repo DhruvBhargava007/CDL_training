@@ -42,13 +42,15 @@ back into ATS.
 5. **Trains a coach.** A simulated learner (expert + skill-dependent noise and wrong-way steering) improves
    according to a skill model. The coach picks the blend weight λ to maximize skill gain, as in L2C.
 6. **Runs in ATS.** It anchors a virtual dock in an open lot, scores attempts CDL-style, blends human and expert
-   steering, and drives the rig back to the start between attempts.
+   steering, and starts every attempt from wherever the truck is: a planned route (hybrid A*) takes it to the
+   set-up pose, then the expert or the coached learner backs it in.
 
 ### The scenario: 90° alley dock
-- A tractor and empty 53 ft trailer start at C0. The dock box (3.7 m × 18 m) is off to one side at 90°, inside a
+- A tractor and empty 53 ft trailer start anywhere in the yard (C0); a route takes them to the set-up pose. The dock box (3.7 m × 18 m) is off to one side at 90°, inside a
   75 × 60 m yard.
 - **Checkpoints:** C0 setup → C1 trailer swung ~45° → C2 trailer entering the box → C3 final stop, straight and
-  centred.
+  centred. In ATS deploy runs (dock from anywhere): C0 = wherever the attempt begins, C1 = set-up pose reached
+  (route phase done; its direction changes are not pull-ups), C2 / C3 unchanged.
 - **Recover-first rules,** like the CDL test. Mistakes cost penalty points instead of ending the attempt:
   - pull-up (a forward correction): 1 point;
   - encroachment (line or cone): 1 point;
@@ -56,7 +58,8 @@ back into ATS.
   - plus points for final position.
 - **Rescue:** if the learner is stuck (4 pull-ups in one segment, 180 s in one segment, or hitch > 80°), the
   autopilot drives back to the previous checkpoint.
-- Each attempt starts with a **drive-back** to C0. No save loading is involved.
+- Each attempt starts **wherever the truck is** (route to the set-up pose, then back in). No save loading and no
+  drive-back between attempts; rescues drive the route back to the set-up pose.
 - Every component handles forward **and** reverse driving with direction changes mid-attempt.
 
 ---
@@ -152,10 +155,10 @@ VNL + 53 ft dry van on an empty practice ground. Full steps are in [`study/SETUP
 # anchor the virtual dock at the truck's current pose (needs ~75 x 60 m clear)
 uv run python -m deploy.virtual anchor --scenario scenarios/alley_dock_v1_vnl56.yaml --yard-confirmed
 
-# live top-down map next to the game (yard, box, cones, rig, checkpoints, penalties)
+# live top-down map next to the game (yard, box, cones, rig, planned route, checkpoints, penalties)
 uv run python -m ats_bridge.livemap --scenario scenarios/<virtual>.yaml
 
-# expert demo: docks, drives back to C0, docks again
+# expert demo from wherever the truck is: route to the set-up, dock; route out of the box, dock again
 uv run python -m deploy.expert --scenario scenarios/<virtual>.yaml --expert data/models/deploy/expert.ts \
     --attempts 2 --rules recover --reset drive --yard-confirmed
 
@@ -169,12 +172,67 @@ uv run python -m deploy.coach --scenario scenarios/<virtual>.yaml --expert data/
 - `--direction keys`: you choose when to reverse and when to pull up. The truck creeps at `--creep` (1 m/s)
   while ↑ or ↓ is held and brakes to a stop when you let go (or hold both). To change direction, stop; the
   autopilot shifts R ← N → D for you, and every safety limit (speed cap, geofence, hitch cap, stale telemetry,
-  plugin watchdog) still applies. Rescues and the drive-back to C0 between attempts stay on autopilot; keys
+  plugin watchdog) still applies. During the route to the set-up the learner's steering is blended with the
+  route tracker's; driving against the route's direction replans when you stop. Rescues stay on autopilot; keys
   held through one are ignored until released. `--stop-key space` adds an emergency stop (unbind Space in ATS).
   Without the flag (`--direction auto`) the autopilot picks the direction as before.
 - Stop at any time with Esc/pause in ATS, or `uv run python -m deploy.stop` from another terminal.
 - The truck only moves with `--yard-confirmed`, meaning you have checked that the area is clear.
 - Every runner has a `--sim` dry run against an in-process fake ATS.
+
+### Without ATS: the fake server
+`python -m deploy.fake_server` speaks both plugins' TCP protocols over a lofisim world (rate steering, R ← N → D
+selector, pedals, buttons, watchdogs, pause and focus loss), so every tool above runs unchanged. Point the tools
+at it with one variable and keep away from the game's ports (45890-45893):
+
+```bash
+uv run python -m deploy.fake_server --telemetry-port 46890 --input-port 46891 --scenario-start scenarios/<virtual>.yaml
+export CDL_PORT_BASE=46890     # in every other terminal: telemetry 46890, input 46891, hub 46892, feed 46893
+uv run python -m deploy.status
+```
+Details, the full offline coached run and the limits of the fake: [`deploy/README.md`](deploy/README.md#developing-without-ats).
+
+### One command: dock in the nearest real slot (`deploy.auto`)
+Park anywhere near a depot (or in the Driving Academy) and run one command. It reads the truck's pose from
+telemetry, picks the nearest slot from the game's own map data, writes the scenario (slot, the game's obstacles
+with their kind, the paved lot as the yard), checks that the expert can dock there, plans a route around the
+obstacles from where the truck stands, opens the live map and, with `--run`, docks:
+```bash
+uv run python -m deploy.auto                                     # pick up + check + plan + live map (nothing moves)
+uv run python -m deploy.auto --run expert --yard-confirmed       # ... and the expert backs in
+uv run python -m deploy.auto --lesson training_course --run coach --yard-confirmed -- --human keys \
+    --keys left,right,up,down --direction keys --coach rbf      # academy map; flags after -- go to deploy.coach
+```
+`python -m deploy.auto --roam` (= `deploy.roam`) is the roaming version: the map follows the truck, re-reads the
+game's map data as you drive (every ~25 m, in the background), colours every nearby slot green / amber / grey by
+whether the expert can dock there, suggests the nearest green one with distance and bearing, and Enter locks it
+(then the same pipeline, and with `--run ... --yard-confirmed` the docking, runs on that slot). The yard is the
+drivable region (the lot plus the roads reaching it, from the map data), so a slot can be locked and docked from
+the road: the route follows the roads, turns around at a junction if needed, and the planner takes over in the lot.
+It refuses, before anything moves, when the slot shape is outside the expert's training range (then it names the
+slot-shape expert `data/models/deploy/expert_v3.ts`; it is skipped until `deploy.dock` feeds its 32-key layout
+observation), when no set-up pose has
+a clear expert sweep inside the yard, or when no route reaches one. The sweep library behind the set-up check
+(`lofisim.sweeps`) is in the box frame, so one file per slot shape serves every yard; a new shape is built on
+demand on all cores in ~30 s and cached in `data/route/lib/`. Details: [`deploy/README.md`](deploy/README.md#one-command-deployauto).
+
+### Scenarios from the game's own map data (`ats_map`)
+Instead of marking a slot by driving to its corners (`deploy.bay`), `ats_map` reads the installed game archives
+(read-only, pure Python: HashFS v2 reader, map sectors, prefab `.ppd`, model `.pmg` boxes, academy scenes). It finds
+parking/docking slots around a world point (depot spawn points, academy parking markers), static obstacles
+(models, signs and cones, fences and walls, depot buildings from prefab map polygons) and the paved lot. Then it
+writes an anchored scenario with the same schema as the `deploy.virtual` and `deploy.bay` specs, plus a preview PNG:
+```bash
+uv run python -m ats_map.scenario --at 2185,-13890 --list                 # slots near a world point (USA map)
+uv run python -m ats_map.scenario --at 2185,-13890 --slot 7 --out scenarios/<name>.yaml [--check]
+uv run python -m ats_map.scenario --at 1763,2340 --lesson training_course # Driving Academy "Factory Frenzy"
+uv run python -m ats_map.scenario --from-telemetry --lesson training_course   # the truck's current position
+```
+Map objects go to `obstacles_world` (`--obstacle-frame scenario` puts them in `obstacles` instead). The academy runs
+on its own map (`academy/midwest_town`), and its coordinates overlap the USA map, so academy sessions need `--lesson`.
+Depot slot sizes are nominal (18 × 3.7 m), because a spawn point is a single pose. Painted lines and the collision
+meshes of buildings inside prefabs are not in the data. Examples: `scenarios/alley_dock_v1_vnl56_map_*.yaml` and
+`.png`. Opt-in test against the real install: `CDL_ATS_DIR=<ATS folder> uv run pytest tests/test_ats_map_integration.py`.
 
 ---
 
@@ -186,7 +244,8 @@ uv run python -m deploy.coach --scenario scenarios/<virtual>.yaml --expert data/
 | `lofisim/` | vectorized tractor-trailer sim, scenario compiler, path planner, renderer |
 | `calibration/` | system identification against ATS logs; `RESULTS.md` |
 | `rl/` | PPO, expert, learner model (PFA), coach + baselines, export to TorchScript |
-| `deploy/` | closed-loop ATS driver, drive-back resets, virtual dock, expert/coach runners, fake ATS |
+| `deploy/` | closed-loop ATS driver, route to the set-up from anywhere, virtual dock, expert/coach runners, fake ATS |
+| `ats_map/` | read-only reader for the game's .scs archives: slots, obstacles (with kinds) and lots from map data -> scenario YAML |
 | `scenarios/` | alley-dock YAML specs (single source of truth for geometry, rules and rig) |
 | `study/` | session setup, consent, session runner |
 | `tests/` | pytest suite |
@@ -196,8 +255,16 @@ Conventions: SI units; SCS world is Y-up, projected to the x–z plane; hitch an
 wrapped to (−π, π].
 
 ## Known limitations and next steps
-- The learned coach ties MIA in simulation; separating them needs a learner model fitted to pilot data
-  (`rl.learner.fit`, `study.pilot`). Expert v2 (`expert_v2.ts`, 99% sim success) and coach v3 are not yet tried in ATS.
+- **Coach v4 verdict** (`data/models/deploy/coach_v4.ts`, `rl/coach/RESULTS.md`): on a population of simulated
+  learners, including held-out families, it beats no coaching, always-expert, rule-based fading and coach v3 with
+  paired CIs that exclude zero. It **ties** tuned minimally invasive assistance (MIA tol 0.3) and MIA with fading:
+  −0.001 ± 0.004 retained skill in distribution, and within ±0.013 in every held-out family. It is robust to wrong
+  or noisy skill beliefs.
+  - Reasons: on the fixed-start alley dock, 46 % of simulated learners reach full skill unassisted within a block,
+    and under our learning model MIA is close to optimal.
+  - Separating the coaches needs pilot data (`study/COACH_VALIDATION_PROTOCOL.md`) and the harder deployed task
+    distribution (routes, varied slots, obstacles).
+  - Expert v2/v3 and coaches v3/v4 have not been tried in ATS yet.
 - In coached mode the learner steers and, with `--direction keys`, chooses forward / reverse / stop with the
   arrow keys; the speed is a fixed creep and the autopilot does the gear shifts. Planned: full wheel and pedals
   (variable speed) on the Windows rig.

@@ -92,6 +92,46 @@ def start_pose_world(spec):
     return x, z, wrap(spec["start"]["tractor_yaw"] + o["yaw"])
 
 
+# ---- obstacles (schema: lofisim.scenario; capture: deploy.obstacles) ------------------
+def origin_of(spec):
+    o = spec.get("world_origin") or {}
+    if any(o.get(k) is None for k in ("x", "z", "yaw")):
+        raise ValueError(f"{spec.get('name')}: no world_origin (not a virtual/anchored spec)")
+    return o["x"], o["z"], o["yaw"]
+
+
+def obstacles_world(spec):
+    """Every obstacle of the spec in ATS world coordinates (scenario-frame `obstacles` converted with world_origin,
+    plus `obstacles_world` as given). For maps and for checking captured geometry."""
+    from lofisim.scenario import check_obstacle, obstacle_to_world
+    origin = origin_of(spec)
+    return [obstacle_to_world(check_obstacle(o), origin) for o in spec.get("obstacles") or []] + \
+        [check_obstacle(o) for o in spec.get("obstacles_world") or []]
+
+
+def obstacles_scenario(spec):
+    """Every obstacle of the spec in the scenario frame (what lofisim and the scorer check)."""
+    from lofisim.scenario import obstacles_of
+    return obstacles_of(spec)
+
+
+def add_obstacles(spec, obstacles, world=True):
+    """Copy of spec with obstacles appended: world=True to `obstacles_world` (real objects captured in the game,
+    fixed in the world when re-anchored), else to `obstacles` (scenario frame, virtual)."""
+    from lofisim.scenario import check_obstacle
+    out = copy.deepcopy(spec)
+    if world:
+        origin_of(out)  # must be anchored
+    key = "obstacles_world" if world else "obstacles"
+    out[key] = list(out.get(key) or []) + [_plain(check_obstacle(o)) for o in obstacles]
+    return out
+
+
+def _plain(o):
+    return {k: ([round(float(v), 4) for v in val] if isinstance(val, (list, tuple)) else
+                round(float(val), 5) if isinstance(val, float) else val) for k, val in o.items()}
+
+
 def geofence(spec, margin=5.0):
     """(centre world xz, radius) covering the yard polygon."""
     o = spec["world_origin"]

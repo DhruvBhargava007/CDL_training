@@ -9,12 +9,13 @@ import argparse
 import contextlib
 import json
 import math
-import os
 import socket
 import sys
 import time
 
-HOST, PORT = "127.0.0.1", 45891
+from ats_bridge import ports
+
+HOST, PORT = "127.0.0.1", ports.INPUT  # the live port is ports.input_port() (CDL_INPUT_PORT / CDL_PORT_BASE)
 LIVE_HZ = 60.0
 BUTTONS = ("parkingbrake", "gearreverse", "geardrive", "gear0", "quicksave", "quickload", "pause", "activate",
            "back", "j_up", "j_down", "j_left", "j_right", "menu", "gearup", "geardown", "drive", "reverse")
@@ -25,8 +26,8 @@ class InputError(RuntimeError):
 
 
 class InputClient:
-    def __init__(self, host=HOST, port=PORT, timeout=1.0):
-        self.sock = socket.create_connection((host, port), timeout)
+    def __init__(self, host=HOST, port=None, timeout=1.0):
+        self.sock = socket.create_connection((host, port or ports.input_port()), timeout)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.timeout = timeout
         self._buf = b""
@@ -231,7 +232,7 @@ def main(argv=None):
         if name == "step":
             s.add_argument("--hold", type=float, default=1.0, help="seconds per level")
     a = p.parse_args(argv)
-    port = int(os.environ.get("CDL_INPUT_PORT", PORT))  # the override is for tests
+    port = ports.input_port()  # CDL_INPUT_PORT / CDL_PORT_BASE: tests and deploy.fake_server
     try:
         with InputClient(port=port) as c:
             if a.command in ("status", "disarm", "park"):

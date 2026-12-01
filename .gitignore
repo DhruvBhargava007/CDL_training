@@ -9,3 +9,6 @@ data/*
 .ruff_cache/
 *.pyc
 *.json.tmp
+
+# deploy.auto / roam write a scenario per lock; keep them local
+scenarios/*_auto_*

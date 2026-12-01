@@ -1,4 +1,5 @@
-"""Run an exported expert on the anchored virtual alley dock in ATS (or --sim). Steering only by the expert;
+"""Run an exported expert on the anchored virtual alley dock in ATS (or --sim). Each attempt starts wherever the
+truck is: the route tracker drives to the set-up pose (deploy.route_drive), then the expert steers alone;
 lofisim's HumanSpeed rule chooses R / F / stop; the driver holds ~1 m/s and shifts at a standstill.
 
     python -m deploy.expert --scenario scenarios/alley_dock_v1_virtual_<stamp>.yaml --expert data/models/deploy/expert.ts \\
@@ -14,6 +15,7 @@ import time
 
 from .ats_driver import Abort
 from .dock import DockRunner, ExpertSteer, add_args, load_expert, setup
+from .route_drive import ROUTE_FILE
 
 
 def main(argv=None, show=print, expert_fn=None):
@@ -27,7 +29,8 @@ def main(argv=None, show=print, expert_fn=None):
     try:
         d.arm()
         runner = DockRunner(d, spec, policy, out, a.reset, a.attempts, a.max_steer, show,
-                            slot_file=world.slot_file if world else None, rules=a.rules)
+                            slot_file=world.slot_file if world else None, rules=a.rules,
+                            driveback=a.driveback, route_file=None if a.sim else ROUTE_FILE)
         policy.expert = expert_fn or load_expert(a.expert, runner.ctx)
         results = runner.run()
         code = 0

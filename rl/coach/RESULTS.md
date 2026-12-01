@@ -1,3 +1,227 @@
+# Coach v5: the deployed task distribution (route from anywhere + varied slots + obstacles)
+
+**Simulated learners only.** Same population, protocol and pre-registered comparison as v4 (below): baselines
+tuned on seed 900, evaluation on seeds 1 (in distribution) and 2 (held-out learner families).
+
+## Task and how it is simulated (`rl/coach/task_v5.py`, `session_v5.py`, `route_batch.py`)
+- **Episodes.**
+  - Layouts come from `lofisim.slots.LayoutDist`: slot width, depth, angle and side; parked neighbour trailers and
+    bollards as obstacles; cones; yard shape.
+  - Starts are anywhere in the yard. Rigs come from `RigMixture`.
+  - The route to the layout's set-up pose is planned with the deployed planner (`lofisim.route.Planner`,
+    time cap 8 s). This is done offline, in 14 CPU processes, which is the **proxy** for online planning.
+  - Training library: 768 layouts, 3069 starts, **2093 routes**. Held-out evaluation library: 256 different
+    layouts, 1024 starts, **736 routes**. Planning took 1.0 h of CPU.
+  - Only layouts where expert_v3 docks at ≥ 0.75 from the set-up pose are used. That is 96 % of training layouts
+    and 98 % of evaluation layouts, with mean docking rates of 0.966 and 0.974.
+- **Route phase.** Guidance = the route tracker. `BatchTracker` is a vectorized `lofisim.route.Tracker`; it matches
+  the original to 1e-5 in steering, with identical legs and completion (tested).
+  - The direction follows the route legs. A handoff happens when the route is finished and the rig has stopped.
+  - **Proxy:** there is no online replanning. A route phase longer than 240 s aborts the attempt, which counts as a
+    failed segment.
+- **Dock phase.** Guidance = expert_v3 on the 32-key observation, in `lofisim.multi.MultiDockEnv` with that
+  episode's layout. Training and tuning used `expert_v3.ts`. The final evaluation and the export use
+  `expert_v3_1.ts` (same contract), as instructed. The coach was not retrained for v3_1.
+- **Skill events.** The handoff counts as a passed segment, then C1, C2, C3. A route abort, rescue, timeout or hard
+  stop counts as a failed segment.
+- **Coach features.** `phase_route` = 1 during the route; box width and depth vary per layout.
+- **Training.** Coach v5 uses the same recipe as v4 (structured MIA-parameter action, asymmetric critic). It was
+  initialized from coach v4c and trained for 400 iterations at 16,384 envs on MPS, about 95–100 k samples/s
+  (73 min). `data/models/v5/coach_v5.pt` → `data/models/deploy/coach_v5.ts`.
+- **Belief.** Refit on this task: 225,606 passes, `data/models/deploy/coach_v5_belief.json`.
+  - Held-out RMSE vs the true θ is 0.113 over the last 10 min of a block and 0.140 on average. A constant estimate
+    scores 0.244, and correlation at the end of the block is 0.87.
+  - It is worse than on the fixed dock (0.074), because routes and varied layouts add variance to time and gap.
+
+## No-coaching ceiling on this task (seed 900, `indist` family, 2048 learners)
+**The task is not less saturating for the simulated learners.**
+- Without coaching, **52 %** of learners reach θ = 1 within the block (46 % on the fixed dock).
+- Retained gain: no coaching 0.599, best possible 0.699.
+- Unassisted success rises from pre to post by +0.65, the same as on the fixed dock.
+
+Attempts are harder and longer: unassisted success is 0.11 at θ = 0.2 and 0.85 at θ = 0.6, and an attempt
+including its route lasts 200–330 s against about 150 s on the fixed dock. However, the learning model credits
+every passed segment, and the route adds one easy, mostly-forward passed segment per attempt. So learners still
+saturate.
+
+In our model, saturation is a property of the PFA event rates, not of task difficulty. A non-saturating comparison
+needs either learning rates fitted to humans or a shorter block. It cannot come from making the task harder.
+
+## Baseline tuning (seed 900, training library)
+
+| scheme | retained gain | Δ success | mean λ |
+|---|---|---|---|
+| none | 0.599 ± 0.008 | +0.654 ± 0.017 | 0 |
+| always expert | −0.124 | −0.042 | 1 |
+| RBF 0.6→0 / **0.4→0** / 0.8→0 / 0.8→0.2 | 0.595 / **0.601** / 0.588 / 0.550 | +0.672 / +0.672 / +0.675 / +0.653 | 0.30 / 0.20 / 0.40 / 0.50 |
+| MIA tol 0.1 / **0.2** / 0.3 / 0.5 | 0.625 / **0.635** / 0.629 / 0.619 | +0.692 / +0.702 / +0.682 / +0.692 | 0.16 / 0.06 / 0.04 / 0.02 |
+| **mia_fade (tol 0.1, k 1)** / k 0.5 / k 2 | **0.628** / 0.626 / 0.615 | +0.706 / +0.687 / +0.688 | 0.11 / 0.03 / 0.02 |
+
+Selected baselines: RBF 0.4→0, MIA tol 0.2, mia_fade (tol 0.1, k 1).
+
+## Results on held-out layouts
+(filled in below when `data/results/coach_v5/main_indist` and `main_heldout` finish; reproduce with
+`sh data/coach_v5/pipeline.sh` then `sh data/coach_v5/pipeline2.sh`)
+
+---
+
+# Coach v4: population benchmark, belief, honest verdict (current)
+
+**Everything below is simulated learners.** Nothing here is evidence about people; see
+`study/COACH_VALIDATION_PROTOCOL.md` for the human data that is still needed.
+
+## Definition of quality used
+A coach is "excellent" if, on simulated learners, it gives a larger **post − pre improvement in unassisted
+performance** than the baselines, with paired 95 % CIs that exclude zero. The improvements measured are success
+rate, attempt time, pull-ups, CDL penalty points and final error, plus the latent **retained skill gain**
+(θ_perf at block end − θ0, where θ_perf = θ − δD includes guidance dependence). It must also:
+1. hold on held-out learner families;
+2. survive a wrong or noisy skill belief;
+3. run with the deployable belief instead of the true θ;
+4. behave sanely: λ falls with skill and over the block, and it never adds help while the learner is on track.
+
+Protocol (`rl/coach/benchmark.py`): pre-test of 2 unassisted attempts → coached block of 2400 s or 15 attempts →
+post-test of 2 unassisted attempts.
+- θ is frozen during the tests, but guidance dependence D still decays.
+- Each family has n learners per scheme, and every scheme drives the same learners (common random numbers).
+- CIs are 95 % normal intervals over learners. Paired columns use per-learner differences.
+- Baselines were tuned on seed 900 (`data/results/coach_v4/tune_baselines`): MIA tol 0.3 (the old tol 0.1 is no
+  better than no coaching here), RBF 0.6 → 0, and mia_fade (MIA tol 0.1 × (1 − progress), a hand-made hybrid we
+  added as the strongest baseline).
+- Checkpoints were selected on seed 900. Evaluation used seed 1 (in-distribution) and seed 2 (held-out).
+
+## What was built
+- **Learner population** (`rl/learner/population.py`). Each learner has its own noise, wrong-way rate and
+  persistence, gain error, bias and lag; its own PFA parameters, step size and credit (p, κ); and **guidance
+  dependence** (D follows the segment-mean λ; performance skill θ − δD). Families: `train` (used for training),
+  `indist` (the same ranges with θ0 ∈ [0, 0.6]), and held-out `lag`, `bias`, `sensitive` (p ∈ [1.2, 2],
+  δ ∈ [0.3, 0.5]), `fastslow`, `paper` (help is free) and `skilled` (θ0 ∈ [0.6, 1]).
+- **Deployable observation and belief** (`rl/coach/features.py`, `deploy/belief.py`). Everything is computed from
+  the obs stream plus h, e and λ: EMAs of |h − e|, wrong-way steering and λ, segment λ, a dependence proxy, block
+  progress, a route-phase flag and box-geometry features (constant now, so a retrain covers routes and varied
+  slots).
+  - The belief is a grid-HMM over θ. It updates at checkpoint passes (detected from the obs) using log RMS(h − e)
+    and log segment time, with fitted λ terms and a fitted skill transition.
+  - It was fitted on 935,885 simulated passes (`rl/coach/fit_belief_v4.py`, `data/models/deploy/coach_v4_belief.json`).
+  - Held-out accuracy: RMSE vs the true θ is 0.14 after 2 min, 0.074 over the last 10 min of a block, and 0.10 on
+    average. A constant estimate scores 0.24. Correlation at the end of the block is 0.91.
+  - Refit hook: `deploy.belief.fit_filter(rows, pairs)`, then `python -m rl.export --belief`.
+- **Training** (`rl/coach/env_v4.py`, `train_v4.py`):
+  - one episode = one whole coaching block with a new learner;
+  - reward = expected Δθ, minus δ·D at the block end (the post-test penalty from dependence);
+  - an asymmetric critic that also sees the true θ, D, δ, p and κ;
+  - MPS, 32,768 envs, 180–310 k samples/s.
+- **Action space.** v4a output λ directly (BC from MIA, then PPO, 900 iterations, 2.9 h) and **failed**: 0.608
+  retained vs 0.620 for mia_fade on the tuning seed. Gaussian exploration on λ adds help at every step during
+  training, and the guidance credit charges for it, so the policy cannot represent "no help while on track".
+  - **v4 (shipped, v4c, 600 iterations, 68 min).** The coach outputs the parameters of a minimal-intervention law
+    every 0.1 s: λ = clamp(gain · max(0, 1 − tol/|h − e|)), with tol and gain chosen from the 41 features.
+    At zero output this is MIA with tol 0.32.
+- **Export.** `data/models/deploy/coach_v4.ts` keeps the v3 call contract, `Coach(obs, theta, human)`. It is
+  stateful inside `rl/export.py`: it runs the tracker and belief, and `theta` is the belief prior. It matches
+  PyTorch exactly over 300 steps at 0.26 ms/call, and `deploy/coach.py` loads it unchanged.
+
+## Results, in distribution (`indist`, 4096 learners per scheme, seed 1; `data/results/coach_v4/main_indist`)
+
+| scheme | Δ success (post − pre) | Δ time (s) | Δ pull-ups | Δ points | retained skill gain | mean λ |
+|---|---|---|---|---|---|---|
+| none | +0.638 ± 0.012 | −156.1 ± 2.5 | −7.16 ± 0.14 | −28.8 ± 2.0 | 0.581 ± 0.006 | 0 |
+| always expert (λ = 1) | −0.070 ± 0.011 | +11.0 ± 2.1 | +0.45 ± 0.14 | +3.6 ± 3.4 | −0.126 ± 0.003 | 1 |
+| RBF 0.6 → 0 | +0.657 ± 0.012 | −159.6 ± 2.5 | −7.24 ± 0.13 | −30.2 ± 2.2 | 0.584 ± 0.006 | 0.331 |
+| MIA tol 0.3 | +0.678 ± 0.012 | −167.2 ± 2.3 | −7.63 ± 0.13 | −30.1 ± 1.9 | 0.613 ± 0.006 | 0.060 |
+| mia_fade | +0.683 ± 0.012 | −166.2 ± 2.4 | −7.61 ± 0.13 | −30.7 ± 2.0 | 0.614 ± 0.006 | 0.152 |
+| L2C v3 (belief θ) | +0.675 ± 0.012 | −163.3 ± 2.4 | −7.50 ± 0.13 | −32.3 ± 2.6 | 0.595 ± 0.006 | 0.176 |
+| **L2C v4 (belief, prior 0.3)** | +0.680 ± 0.012 | −166.4 ± 2.4 | −7.63 ± 0.13 | −30.9 ± 2.1 | 0.612 ± 0.006 | 0.078 |
+| L2C v4, true θ | +0.683 ± 0.012 | −167.0 ± 2.3 | −7.65 ± 0.13 | −31.9 ± 2.6 | 0.610 ± 0.006 | 0.074 |
+| L2C v4, wrong prior (0.9) | +0.675 ± 0.012 | −165.9 ± 2.4 | −7.62 ± 0.13 | −31.0 ± 2.2 | 0.612 ± 0.006 | 0.077 |
+| L2C v4, noisy belief | +0.677 ± 0.012 | −166.3 ± 2.4 | −7.60 ± 0.13 | −31.5 ± 2.3 | 0.610 ± 0.006 | 0.078 |
+| L2C v4, constant θ 0.5 | +0.678 ± 0.012 | −165.7 ± 2.4 | −7.54 ± 0.13 | −31.2 ± 2.3 | 0.611 ± 0.006 | 0.077 |
+
+Pre-test success is 0.27 for every scheme (same learners).
+
+Paired differences (v4 with belief minus baseline, per learner):
+
+| vs | retained skill | Δ success | Δ points |
+|---|---|---|---|
+| none | **+0.031 ± 0.005** | **+0.042 ± 0.014** | −2.1 ± 2.9 |
+| RBF | **+0.027 ± 0.004** | **+0.022 ± 0.014** | −0.8 ± 3.0 |
+| always expert | **+0.738** | **+0.75** | — |
+| L2C v3 | **+0.016 ± 0.004** | +0.005 | — |
+| MIA tol 0.3 | −0.001 ± 0.004 | +0.002 ± 0.013 | −0.9 ± 2.8 |
+| mia_fade | −0.002 ± 0.004 | −0.003 ± 0.013 | −0.2 ± 2.9 |
+
+## Results, held-out families (768 learners per scheme, seed 2; `data/results/coach_v4/main_heldout`)
+Paired retained-skill difference, L2C v4 with belief minus each baseline:
+
+| family | − none | − RBF | − MIA | − mia_fade | − L2C v3 (point estimate) |
+|---|---|---|---|---|---|
+| lag (reacts 0.3–0.6 s late) | **+0.077 ± 0.014** | **+0.041 ± 0.011** | +0.002 ± 0.008 | −0.004 ± 0.008 | +0.039 |
+| bias (constant offset) | **+0.028 ± 0.012** | **+0.025 ± 0.011** | −0.006 ± 0.009 | −0.013 ± 0.009 | +0.014 |
+| sensitive (strong dependence) | +0.006 ± 0.012 | **+0.060 ± 0.012** | −0.008 ± 0.009 | +0.000 ± 0.010 | +0.067 |
+| fastslow (learning rates) | **+0.042 ± 0.011** | **+0.029 ± 0.009** | −0.001 ± 0.007 | −0.001 ± 0.007 | +0.015 |
+| paper (help is free) | **+0.019 ± 0.010** | −0.006 ± 0.009 | −0.007 ± 0.008 | −0.008 ± 0.008 | +0.002 |
+| skilled (θ0 ≥ 0.6) | −0.006 ± 0.004 | **+0.011 ± 0.004** | −0.003 ± 0.004 | −0.000 ± 0.004 | +0.004 |
+
+Under the held-out families v3 falls well behind (in `sensitive`, below no coaching, −0.061). v4 is never
+significantly worse than the best baseline in any family. Results for the true θ and the wrong prior are in the
+summary JSON and agree within ±0.01.
+
+## Behaviour (in distribution; plots in `main_indist/`: `lambda_by_attempt.png`, `lambda_by_theta.png`)
+- **λ falls with skill.** By true-θ bin it is 0.30, 0.23, 0.14, 0.06, 0.01 (MIA: 0.25 … 0.00).
+- **λ falls over the block.** From 0.20 in the first tenth to 0.01 in the last.
+- **λ by θ0 tercile.** It starts at 0.27 for low, 0.21 for mid and 0.13 for high θ0, and all three fade below 0.02
+  by attempt 15.
+- **Recoveries.** λ is 0.50 while the learner steers the wrong way and 0.07 otherwise, so help concentrates in
+  recoveries from wrong-way steering. During forward pull-ups λ is about 0.01 (forward steering errors are small),
+  so "high during recoveries" holds for wrong-way recovery, not for pull-ups.
+- **Never fights the learner.** λ is 0 whenever |h − e| < tol, and executed steering is always between h and e.
+  Jackknife warnings per attempt drop from 2.45 (none) to 0.04, and encroachments from 1.08 to 0.42.
+- **Oscillation.** λ reacts per step to h − e like MIA (mean |Δλ| 0.039 per step; 35 steps/min with a jump
+  > 0.25, against 24 for MIA and 58 for mia_fade). In ATS, `deploy.blend` rate-limits λ, so the executed steering
+  never steps.
+
+## Verdict: not excellent. v4 is the best learned coach, but it ties MIA
+- **Met:** v4 beats no coaching, always-expert, RBF and the previous learned coach (v3) with CIs that exclude zero,
+  in distribution and in 5 of 6 held-out families.
+- **Met:** it is robust to the belief. Belief, true θ, a wrong prior, noisy updates and a constant θ all agree
+  within 0.003.
+- **Not met:** it does **not** beat tuned MIA or mia_fade. The differences are −0.001 to −0.002 ± 0.004 in
+  distribution, and within ±0.013 (CI includes 0) in every held-out family.
+
+Why it cannot beat them here, as diagnosed:
+1. **Ceiling.** In a 40-minute block, 46 % of learners reach θ = 1 even without coaching. The best possible
+   retained gain is 0.70, no coaching gives 0.58 and MIA 0.61. Only 0.12 is left to compete for, and MIA already
+   takes 0.03 of it.
+2. **MIA is near-optimal under the credit model.** Learning is charged by mean λ, and help is only worth giving
+   when |h − e| is large, which is what MIA does. Its credit is close to 1 (λ 0.06), so there is almost nothing
+   left to trade. v4 converged to "MIA with slightly more help early and a fade", which is the same policy class.
+3. **The θ signal adds little.** v4 with a constant θ is as good as with the true θ. A deviation-based law already
+   adapts to skill through h − e.
+4. **Direct-λ RL was worse** for the exploration-cost reason above. The structured action fixed that but cannot
+   exceed the class it parameterizes by much.
+
+What would make a learned coach clearly better, if humans show it matters: a learner model where *when* and *how*
+help is given matters beyond mean λ. Examples: error-based learning from self-corrected mistakes, timing-dependent
+dependence, or transfer from demonstrated recoveries. Also a shorter or harder block, so learners do not saturate.
+All of these must come from pilot data (Phase A in the protocol), not be invented to favour the coach.
+
+## Reproduce
+```bash
+export PYTHONPATH=$PWD
+uv run python -m rl.coach.fit_belief_v4 --out data/models/deploy/coach_v4_belief.json --report data/results/coach_v4/belief_fit.json
+uv run python -m rl.coach.benchmark --families indist:3072 --seed 900 --schemes none,expert,rbf,mia,mia_fade,mia_0.05,mia_0.2,mia_0.3,mia_fade_0.5,mia_fade_2,rbf_0.6_0,rbf_0.8_0,rbf_0.6_0.2,rbf_1_0.2 --extra-mia 0.05 0.2 0.3 --extra-fade 0.5 2 --extra-rbf 0.6:0 0.8:0 0.6:0.2 1:0.2 --mia-tol 0.1 --rbf 0.8 0.2 1 --out data/results/coach_v4/tune_baselines
+uv run python -m rl.coach.train_v4 --num-envs 32768 --iters 600 --init-std 0.5 --log-std-max -0.3 --seed 2 --out data/models/v4/coach_v4c.pt   # shipped
+uv run python -m rl.coach.train_v4 --action lam --iters 900 --out data/models/v4/coach_v4a.pt   # failed direct-lambda variant
+cp data/models/v4/coach_v4c.pt data/models/coach_v4.pt
+uv run python -m rl.export --coach data/models/coach_v4.pt --coach-name coach_v4 --expert-ts data/models/deploy/expert.ts --belief data/models/deploy/coach_v4_belief.json --out data/models/deploy
+uv run python -m rl.coach.benchmark --families indist:4096 --seed 1 --v3 data/models/coach_v3.pt --v4 data/models/coach_v4.pt --out data/results/coach_v4/main_indist
+uv run python -m rl.coach.benchmark --families lag:768,bias:768,sensitive:768,fastslow:768,paper:768,skilled:768 --seed 2 --v3 data/models/coach_v3.pt --v4 data/models/coach_v4.pt --schemes none,expert,rbf,mia,mia_fade,l2c_v3,l2c_v4,l2c_v4_true,l2c_v4_wrong --out data/results/coach_v4/main_heldout
+uv run python -m rl.coach.report_v4 data/results/coach_v4/main_indist   # markdown tables
+```
+Each benchmark run takes about 40–45 min on MPS (36,500 steps, 41–53 k learner rows, 600–800 k learner-steps/s).
+
+---
+
 # Coach v2/v3: making λ matter (simulated learners)
 
 **Caveat first:** everything here is simulated. The learners are `rl/learner/model.py` (noise plus wrong-way

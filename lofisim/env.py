@@ -26,6 +26,9 @@ ignored). Reward adds weights encroach / jackknife (per event), contact (per sec
 rescue); hard stop uses "failure". info adds encroachments, jackknifes, rescues, rescued (this step),
 rescue_reason (0 none, 1 hard hitch, 2 pull-ups, 3 segment time), seg_pullups, encroaching, penalty_points and
 score (CDL-style: penalty points + final position points from `penalties`, meaningful at the episode end).
+Static obstacles (spec `obstacles`, lofisim.scenario) count like cones: contact is an encroachment (recover) or a
+"cone" failure (terminate), and info["clearance"] includes them; the observation's clearance column stays
+cones-only (S.cone_clearance) because no policy was trained with obstacles.
 rules="terminate" (the pre-2026-11-25 rules, kept so old results reproduce bit for bit):
 terminated: success, yard, cone or hitch failure. truncated: time limit only (failure code 4; the spec counts it
 as a failure, but for RL it is a truncation so values can be bootstrapped from info["final_obs"]).
@@ -362,7 +365,7 @@ class DockEnv:
         err = sc.trailer_errors(s, p) if err is None else err
         t = sc.box_frame(s[:, :2])
         a = K.wrap(sc.into_yaw + torch.pi - s[:, K.YAW])
-        clr = S.clearance(sc, sc.rects(s, p))
+        clr = S.cone_clearance(sc, sc.rects(s, p))  # the expert's input: cones only (obstacles are not observed)
         cols = [t[:, 0] / 20, t[:, 1] / 20, a.sin(), a.cos(), err["axle_u"] / 20, err["axle_depth"] / 20,
                 err["theta"].sin(), err["theta"].cos(), s[:, K.HITCH].sin(), s[:, K.HITCH].cos(), s[:, K.V] / 2,
                 s[:, K.STEER] / p.max_steer, self.gear.float(), err["rear_u"] / 2, err["depth"] / 20,

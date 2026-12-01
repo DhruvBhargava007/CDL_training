@@ -157,3 +157,121 @@ class SkillBelief:
 
     def std(self, segment):
         return float(np.sqrt(max(0.0, self.b[segment] @ (self.grid - self.mean(segment)) ** 2)))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Coach v4: one recursive belief over theta for the whole attempt stream (grid HMM), numpy reference.
+# rl/coach/features.py BatchedBelief is the batched torch twin used in training and inside coach_v4.ts; both read
+# the same parameter dict (format below) and are tested to agree.
+#
+# Observation per passed segment k in {1, 2, 3} (C0-C1, C1-C2, C2-C3):
+#   y_gap  = log(RMS(h - e) over the segment + 0.01)   learner command vs expert command (both normalized)
+#   y_time = log(segment time in s)                     attempt time between the passes (rescues included)
+#   m      = mean lam over the segment                   assistance received (known to the coach)
+# Likelihood: y ~ N(a_k + b_k theta + c_k m, s_k) independently for gap and time. Transition after each pass:
+# theta moves up / down by `step` with P = clamp(c0 + c1 theta) (fitted). Prior N(mu0, prior_sd) on the grid.
+# ASSUMPTIONS: linear-Gaussian in theta and m, gap and time independent given theta, one shared belief (the paper
+# keeps one per gate; sharing uses every segment for one skill), pass-only updates (rescues are not observed).
+#
+# Parameter dict: {"levels": 51, "prior_sd": 0.25, "step": 0.1, "up": [c0, c1], "down": [c0, c1],
+#                  "segments": {"1": {"gap": [a, b, c, s], "time": [a, b, c, s]}, "2": ..., "3": ...},
+#                  "source": "...", "n_rows": ...}
+#
+# REFIT FROM PILOT DATA (hook): build rows {segment, theta, lam, gap_rms, time_s} per passed segment from the pilot
+# logs (rl.learner.fit replays give h and e per control step and the segment boundaries; theta must be a skill
+# label, e.g. the rl.learner.fit.filter_skill posterior mean or a rank-normalized post-hoc score), call
+# fit_filter(rows, kernel_pairs) and save_filter(...); rl.export then bakes the new file into a coach export
+# (python -m rl.export --coach ... --belief <file>). Until then the parameters come from simulated learners
+# (rl/coach/fit_belief_v4.py) and say nothing about humans.
+# ---------------------------------------------------------------------------------------------------------------
+import json as _json
+
+
+def fit_filter(rows, kernel_pairs=None, step=0.1, levels=51, prior_sd=0.25, min_sigma=0.05, source=""):
+    """rows: iterable of dicts {segment (1-3 or "C0-C1"...), theta, lam, gap_rms, time_s}. kernel_pairs: (theta
+    at a pass, theta at the next pass of the same learner) pairs for the transition fit (None keeps a small default
+    drift). Returns the parameter dict."""
+    names = {"C0-C1": 1, "C1-C2": 2, "C2-C3": 3}
+    by = {1: [], 2: [], 3: []}
+    for r in rows:
+        k = names.get(r["segment"], r["segment"])
+        by[int(k)].append((float(r["theta"]), float(r["lam"]), math.log(float(r["gap_rms"]) + 0.01),
+                           math.log(max(float(r["time_s"]), 0.1))))
+    seg = {}
+    for k, v in by.items():
+        if len(v) < 10:
+            raise ValueError(f"segment {k}: need >= 10 rows, got {len(v)}")
+        a = np.array(v)
+        x = np.stack([np.ones(len(a)), a[:, 0], a[:, 1]], 1)
+        out = {}
+        for name, col in (("gap", 2), ("time", 3)):
+            c, *_ = np.linalg.lstsq(x, a[:, col], rcond=None)
+            s = max(min_sigma, float(np.sqrt(((a[:, col] - x @ c) ** 2).sum() / max(1, len(a) - 3))))
+            out[name] = [float(c[0]), float(c[1]), float(c[2]), s]
+        seg[str(k)] = out
+    up, down = [0.15, -0.1], [0.02, 0.0]
+    if kernel_pairs is not None and len(kernel_pairs) >= 20:
+        p = np.asarray(kernel_pairs, float)
+        th, d = p[:, 0], p[:, 1] - p[:, 0]
+        x = np.stack([np.ones(len(th)), th], 1)
+        up = [float(c) for c in np.linalg.lstsq(x, (d > step / 2).astype(float), rcond=None)[0]]
+        down = [float(c) for c in np.linalg.lstsq(x, (d < -step / 2).astype(float), rcond=None)[0]]
+    return {"levels": levels, "prior_sd": prior_sd, "step": step, "up": up, "down": down, "segments": seg,
+            "source": source, "n_rows": int(sum(len(v) for v in by.values()))}
+
+
+def save_filter(params, path):
+    with open(path, "w") as f:
+        _json.dump(params, f, indent=1)
+
+
+def load_filter(path):
+    with open(path) as f:
+        return _json.load(f)
+
+
+class SkillFilter:
+    """Numpy reference of rl.coach.features.BatchedBelief for one learner."""
+
+    def __init__(self, params, mu0=0.3, prior_sd=None):
+        self.p = params
+        self.grid = np.linspace(0, 1, int(params["levels"]))
+        g, k = self.grid.size, round(params["step"] * (self.grid.size - 1))
+        up = np.clip(params["up"][0] + params["up"][1] * self.grid, 0, 1)
+        down = np.clip(params["down"][0] + params["down"][1] * self.grid, 0, 1)
+        s = np.maximum(up + down, 1.0)
+        up, down = up / s, down / s
+        K = np.zeros((g, g))
+        for i in range(g):
+            K[i, i] += 1 - up[i] - down[i]
+            K[i, min(g - 1, i + k)] += up[i]
+            K[i, max(0, i - k)] += down[i]
+        self.K = K
+        self.reset(mu0, prior_sd)
+
+    def reset(self, mu0, prior_sd=None):
+        sd = self.p["prior_sd"] if prior_sd is None else prior_sd
+        lb = -0.5 * ((self.grid - mu0) / sd) ** 2
+        self.b = np.exp(lb - lb.max())
+        self.b /= self.b.sum()
+
+    def update(self, segment, gap_rms, time_s, lam):
+        """One passed segment. Returns the posterior mean (after the skill transition)."""
+        if not (np.isfinite(gap_rms) and np.isfinite(time_s) and time_s > 0 and gap_rms >= 0):
+            raise ValueError("bad observation")
+        c = self.p["segments"][str(int(segment))]
+        ll = np.zeros_like(self.grid)
+        for name, y in (("gap", math.log(gap_rms + 0.01)), ("time", math.log(max(time_s, 0.1)))):
+            a, b, cl, s = c[name]
+            ll += -0.5 * ((y - (a + b * self.grid + cl * lam)) / s) ** 2
+        with np.errstate(divide="ignore"):
+            lp = np.log(self.b) + ll
+        p = np.exp(lp - lp.max())
+        self.b = (p / p.sum()) @ self.K
+        return self.mean()
+
+    def mean(self):
+        return float(self.b @ self.grid)
+
+    def std(self):
+        return float(np.sqrt(max(0.0, self.b @ (self.grid - self.mean()) ** 2)))

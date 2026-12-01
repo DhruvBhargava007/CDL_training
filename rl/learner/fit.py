@@ -226,7 +226,15 @@ def replay_attempt(path, spec, expert="data/models/deploy/expert.ts", dt=FIT_CON
         if seg is not None and r.get("segment") != seg and scorer.status == "failed":
             scorer.resume()
             ctx.reset(False)
+            if ctx.mode != "legacy":  # as deploy.dock: the expert drives on from the drive-back pose
+                ctx.handoff(scorer.t, keep_time=True)
         seg = r.get("segment")
+        rt = r.get("cmd.route")  # dock from anywhere (deploy.dock): route phase, then the handoff to the expert
+        if rt is not None and scorer.status == "running":
+            if rt and ctx.mode == "legacy":
+                ctx.route()
+            elif not rt and ctx.mode != "dock":
+                ctx.handoff(scorer.t)
         if k in ctrl and scorer.status == "running":
             st = truck_state(r, configs)
             human = r.get("cmd.human", r.get("truck.input.steering"))

@@ -70,12 +70,38 @@ def planner(adapter, _obs):
     return adapter.planner_expert(None)
 
 
+def expert_obs_dim(path):
+    """Number of observation keys of an expert checkpoint (.pt) or export (.ts): 25 (EXPERT_KEYS) or 32 (v3)."""
+    if str(path).endswith(".ts"):
+        extra = {"spec.json": ""}
+        torch.jit.load(str(path), map_location="cpu", _extra_files=extra)
+        return len(json.loads(extra["spec.json"])["keys"])
+    return int(torch.load(path, map_location="cpu", weights_only=True)["obs_dim"])
+
+
 def policy_from(path):
+    """policy(adapter, obs) -> (B,) steering. A 32-key slot-shape expert (expert_v3, rl.expert.train_slots) on a
+    plain DockAdapter (25-key obs) gets the 7 lofisim.multi.LAYOUT_OBS columns computed from the adapter's
+    scenario (lofisim.multi.LayoutObs); on a MultiAdapter (32-key obs) it reads them directly."""
     if path == "planner":
         return planner
     from rl.export import load_expert_batched
     f = load_expert_batched(path)
-    return lambda adapter, obs: f(obs)
+    if expert_obs_dim(path) == 25:
+        return lambda adapter, obs: f(obs[:, :25])
+    cache = {}
+
+    def v3(adapter, obs):
+        if obs.shape[1] >= 32:
+            return f(obs[:, :32])
+        from lofisim.multi import LayoutObs
+        env = adapter.env
+        key = id(env.sc)
+        if key not in cache:
+            cache.clear()
+            cache[key] = LayoutObs(env.sc.spec, env.device)
+        return f(torch.cat([obs[:, :25], cache[key](env.state, env.params)], -1))
+    return v3
 
 
 def scenario_ranges(path=None):
