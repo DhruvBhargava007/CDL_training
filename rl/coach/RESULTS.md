@@ -59,9 +59,66 @@ needs either learning rates fitted to humans or a shorter block. It cannot come 
 
 Selected baselines: RBF 0.4→0, MIA tol 0.2, mia_fade (tol 0.1, k 1).
 
-## Results on held-out layouts
-(filled in below when `data/results/coach_v5/main_indist` and `main_heldout` finish; reproduce with
-`sh data/coach_v5/pipeline.sh` then `sh data/coach_v5/pipeline2.sh`)
+## Results on held-out layouts (evaluation library, guidance expert_v3_1)
+`data/results/coach_v5/main_indist` (seed 1, 3072 learners per scheme) and `main_heldout` (seed 2, 640 per scheme
+and family). Reproduce with `sh data/coach_v5/pipeline.sh` (libraries, feasibility, belief, tuning, training),
+then `sh data/coach_v5/eval.sh`. Each evaluation took about 5.5 h on MPS: 41,500 steps, 31–34 k learner rows, with the
+GPU shared with other agents.
+
+**In distribution:**
+
+| scheme | Δ success (post − pre) | Δ time (s) | Δ pull-ups | retained skill gain | mean λ | at ceiling |
+|---|---|---|---|---|---|---|
+| none | +0.684 ± 0.014 | −151.1 ± 3.2 | −6.35 ± 0.14 | 0.597 ± 0.007 | 0 | 51 % |
+| always expert | −0.046 ± 0.013 | +5.0 ± 3.3 | +0.29 ± 0.15 | −0.127 ± 0.003 | 1 | 0 % |
+| RBF 0.4→0 | +0.673 ± 0.014 | −149.7 ± 3.3 | −6.29 ± 0.15 | 0.590 ± 0.007 | 0.201 | 49 % |
+| MIA tol 0.2 | +0.709 ± 0.013 | −159.1 ± 3.0 | −6.72 ± 0.14 | 0.628 ± 0.007 | 0.062 | 56 % |
+| mia_fade | +0.713 ± 0.013 | −160.6 ± 3.1 | −6.77 ± 0.14 | 0.626 ± 0.007 | 0.108 | 56 % |
+| L2C v3 (old coach) | +0.718 ± 0.013 | −157.4 ± 3.1 | −6.63 ± 0.14 | 0.609 ± 0.007 | 0.165 | 55 % |
+| **L2C v5 (belief, prior 0.3)** | +0.722 ± 0.013 | −160.8 ± 3.1 | −6.82 ± 0.14 | 0.630 ± 0.007 | 0.045 | 56 % |
+| L2C v5, true θ / wrong prior / noisy / constant θ | +0.715 / +0.719 / +0.716 / +0.723 | | | 0.628 / 0.630 / 0.628 / 0.630 | 0.044–0.046 | 56 % |
+
+Pre-test success is 0.23 for every scheme. CDL points are too noisy here (± 7–11) to separate any coaching scheme.
+
+Paired differences, L2C v5 with belief minus baseline:
+
+| vs | retained skill | Δ success |
+|---|---|---|
+| none | **+0.033 ± 0.005** | **+0.038 ± 0.016** |
+| RBF | **+0.040 ± 0.005** | **+0.049 ± 0.016** |
+| L2C v3 | +0.021 (point estimate; v3 − MIA is −0.019 ± 0.004) | +0.004 |
+| MIA tol 0.2 | +0.002 ± 0.004 | +0.013 ± 0.015 |
+| mia_fade | +0.004 ± 0.004 | +0.009 ± 0.015 |
+
+**Held-out learner families** (retained skill, L2C v5 with belief minus baseline):
+
+| family | − none | − RBF | − MIA | − mia_fade |
+|---|---|---|---|---|
+| lag | **+0.037 ± 0.013** | **+0.037 ± 0.011** | +0.002 ± 0.008 | **+0.014 ± 0.010** |
+| bias | **+0.028 ± 0.011** | **+0.030 ± 0.011** | −0.003 ± 0.009 | −0.002 ± 0.009 |
+| sensitive | **+0.026 ± 0.012** | **+0.061 ± 0.013** | +0.005 ± 0.010 | **+0.022 ± 0.011** |
+| fastslow | **+0.027 ± 0.010** | **+0.033 ± 0.010** | +0.003 ± 0.008 | +0.005 ± 0.009 |
+| paper (help is free) | +0.013 ± 0.010 | **+0.020 ± 0.010** | −0.002 ± 0.008 | +0.000 ± 0.008 |
+| skilled | −0.004 ± 0.004 | +0.004 ± 0.004 | −0.002 ± 0.004 | +0.002 ± 0.004 |
+
+The true θ and the wrong prior agree within ±0.01 in every family.
+
+**Behaviour** (in distribution):
+- λ falls with skill: 0.16, 0.16, 0.10, 0.05, 0.00 by θ bin.
+- λ falls over the block: 0.12 → 0.01.
+- λ is 0.50 while the learner steers the wrong way and 0.06 otherwise. Mean λ (0.045) is lower than MIA's (0.062).
+- Jackknife warnings: 1.0 per attempt (MIA 0.95, RBF 2.0).
+
+## Verdict on the real task: still a tie with MIA
+- Coach v5 beats no coaching, always-expert, RBF and the old coach v3 significantly, in distribution and in 5 of 6
+  held-out families.
+- It is never significantly different from tuned MIA: +0.002 ± 0.004 in distribution, and within ±0.010 in every
+  held-out family.
+- Against mia_fade it is a tie in distribution. It is significantly better only for learners who react late
+  (lag) or depend strongly on guidance (sensitive), where fading on a fixed schedule hurts.
+- Making the task realistic did not separate the coaches. The simulated learners still saturate: 51 % reach full
+  skill unassisted, and the learning model is still charged by mean λ, under which MIA is close to optimal. The answer
+  depends on the learner model, which only pilot data can settle (`study/COACH_VALIDATION_PROTOCOL.md`).
 
 ---
 

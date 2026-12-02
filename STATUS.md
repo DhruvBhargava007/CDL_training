@@ -15,20 +15,20 @@ fake game (`deploy.fake_server`) unless they say ATS. Nothing below has been tri
 | Obstacles | Schema (rect/circle, scenario or world frame), collision everywhere, soft markers (cones, kerbs = penalties) vs hard obstacles, capture tool fallback | 0 contacts in 192 random obstacle layouts |
 | Slot shapes | expert_v3_1: any width 3.3–7.6 m, depth 15–30 m, 90°/angled, driver/blind side, neighbours, no cones | 97.2% held-out layouts; original layout 99.8%; Factory Frenzy 99.6% |
 | Coach v4 | Learner population, recursive skill belief, MIA-style action head | Beats none / RBF / always-expert / v3; ties tuned MIA (paired 95% CI) |
+| Coach v5 (real task) | Start anywhere → route (tracker guidance) → varied slot with obstacles (expert_v3_1); `coach_v5.ts`; deploy passes route phase, slot geometry, rescues, block length, pre-test belief prior | Held-out layouts: beats none (+0.033 ± 0.005 retained skill) / RBF (+0.040) / always-expert / v3; **ties MIA** (+0.002 ± 0.004) and mia_fade (+0.004 ± 0.004); 52 % of simulated learners still hit the skill ceiling unassisted (`rl/coach/RESULTS.md`) |
 | Validation plan | `study/COACH_VALIDATION_PROTOCOL.md` | — |
 
-## In progress (agents were running when this was written)
-| Item | Owner area | Target | Last result |
+## Stopped at the weekly usage limit (resets 2026-12-06 05:00 ET); pick up from here
+| Item | Target | Final result | Next step |
 |---|---|---|---|
-| expert_v4: obstacle-aware (clearance rays) + trained on handoff noise and tight yards | `lofisim/rays.py`, `rl/expert/train_obst.py` | ≥95% success when routed, 0 contacts | v3 with guard: 86.8%, 0 contacts |
-| Precise handoff (final approach in the tracker) | `deploy/route_drive.py`, Tracker | ≤0.15 m / ≤1° yaw / ≤1° hitch at handoff | 0.35 m / 1.5° / 2.5° typical |
-| Council Bluffs end to end through `deploy.auto` | pipeline | docks | times out: handoff error + yard ends 5 m past the lane |
-| Coach on the real task (start anywhere, varied slots, obstacles) | `rl/coach/*` (v5) | L2C separates from MIA, or an honest tie | benchmark running |
+| expert_v4: obstacle-aware (16 clearance rays, `lofisim/rays.py`; `rl/expert/train_obst.py`) | ≥95% success when routed, 0 contacts | **Negative.** Expert alone with obstacles: 91.9% / 20.8% contact (v3_1: 93.4% / 21.2%). Full system with online search + guard: 77.4% when routed, 0 contacts (best remains v2 + library + guard: **86.8%**, 0 contacts). Deploy keeps expert_v3_1 as default. | Stronger DAgger teacher: v3_1 from the best per-layout set-up pose (online search), plus pull-up decisions, with off-policy labels around it. The steering-only shield changed ~2% of labels. |
+| Precise handoff (final approach in the route follower, `deploy/route_drive.py`) | ≤0.15 m / ≤1° yaw / ≤1° hitch | Achieved once at Council Bluffs: 0.02 m / 0.95° / 1.0°; other tries 0.10 m / 2.9° / 6.3° then "back 20 m and again"; set-up took 126–519 s | Measure the error distribution over many starts; cap retries |
+| Council Bluffs slot 7 through `deploy.auto` | docks | **Times out even with a precise handoff** (19–21 pull-ups, 4–5 rescues). The lot ends 5 m past the lane, so there is no room to pull forward. v4 with handoff noise: 41%. | Treat as not dockable for now: `deploy.auto` should refuse when no candidate set-up pose reaches ≥0.8 in simulation **with handoff noise**; check the real drivable area in ATS |
+| Factory Frenzy through `deploy.auto` | docks | ✅ docked end to end with v3_1 (308 s, 1 pull-up, 0 rescues) | — |
 
 ## Left (not started or blocked)
 Software, no game needed:
-- [ ] expert_v4 → deploy (`deploy/dock.py` contract feed) once trained.
-- [ ] Retrain the coach with expert_v3_1/v4 guidance and the route phase (coach_v4 bakes in an older expert).
+- [ ] Coach: v5 was trained with expert_v3 guidance, and is evaluated and exported with expert_v3_1. Retrain with v3_1/v4 if the guidance changes materially. Separating the learned coach from MIA needs learner and learning rates fitted to pilot data, since the simulated learners saturate.
 - [ ] PPO fine-tuning degrades DAgger experts: cause not found (suspect loss of recovery coverage).
 - [ ] 19 obstacle layouts "undockable by our methods" (obstacle across/beside the slot mouth): decide whether to support.
 - [ ] Planner speed: p95 planning ~70 s with obstacles over up to 4 tries.
@@ -48,8 +48,8 @@ Needs people / hardware / outside:
 - [ ] Research-use licence from SCS Software (pending).
 
 ## Test suite
-2026-12-01 snapshot: 432 passed, 1 skipped, 1 failed — `tests/test_deploy_keys.py::test_rescue_stays_autopilot_and_keys_resume_after_release`
-(no rescue fires; regression from in-progress handoff work in `deploy/route_drive.py`, being fixed).
+2026-12-01 (evening): **434 passed, 1 skipped, 0 failed** (`uv run --no-sync pytest -q --ignore=tests/test_ats_map_integration.py`;
+the integration test needs `CDL_ATS_DIR`). The earlier rescue/keys regression is fixed.
 
 ## Known caveats
 - ATS telemetry has no sensors: obstacles come from the game's map files (or capture), and painted lines and building

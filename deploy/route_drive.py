@@ -72,10 +72,10 @@ class RouteDriveConfig:
     precise_capture: tuple = (2.5, 0.35, 0.35)  # |lateral| m, |yaw err| rad, |hitch| rad to start it; within 25 m
     precise_q: tuple = (1.0, 1.0, 0.0, 20.0)  # LQR weights: lateral (m), tractor yaw, hitch, trailer heading (rad)
     precise_r: float = 10.0  # LQR weight on curvature (1/m)
-    precise_qf: tuple = (100.0, 1000.0, 1000.0)  # terminal weights (finite-horizon schedule); None: steady-state LQR
+    precise_qf: tuple = (100.0, 1000.0, 3000.0)  # terminal weights (finite-horizon schedule); None: steady-state LQR
     precise_corrections: int = 2  # straight back-and-forth runs when it stops outside precise_tol
     precise_redo: int = 1  # yaw / hitch outside precise_tol: reverse along the goal line and approach again
-    precise_redo_m: float = 14.0  # m backed along the goal line before the repeated approach
+    precise_redo_m: float = 20.0  # m backed along the goal line before the repeated approach
 
 
 class PlanTimeout(RuntimeError):
@@ -195,6 +195,13 @@ def plan_alive(driver, sc, params, start, goal=None, steer0=0.0, cfg=RouteDriveC
     process=True (default): the planner runs in a spawned worker process, so its pure-Python search cannot starve
     the 60 Hz loop through the GIL (a planner thread did: the loop missed the watchdog). If the worker cannot be
     used, falls back to a thread."""
+    g0 = handoff_pose(sc.spec) if goal is None else torch.as_tensor(goal, dtype=torch.float32)
+    st0 = torch.as_tensor(start, dtype=torch.float32).reshape(1, 4)
+    if within(goal_error(st0, g0), (0.05, 0.01, 0.02)):  # already at the goal: no worker (its start-up takes
+        # seconds of wall clock, i.e. minutes of a fast simulated clock)
+        path = torch.tensor([[*st0[0].tolist(), float(steer0), 1.0, 0.0]])
+        return path, {"tries": [{"margin": RouteConfig().margin, "result": "at_goal", "s": 0.0}],
+                      "margin": RouteConfig().margin, "plan_s": 0.0, "rows": 1, "length_m": 0.0, "legs": 1}
     fut = None
     if process:
         try:

@@ -279,7 +279,8 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
   <figcaption><b>Figure 7.</b> Docking from anywhere among random obstacles (0–6 parked trailers, containers, dumpsters or poles per yard).
   With a library of alternative set-up poses and a guard that pulls forward before a contact, 0 of 192 runs touch an obstacle and
   86.8% of routed runs dock. Exhaustive search shows 19 of the failed layouts cannot be docked by our methods (something blocks the slot
-  mouth). The experts so far do not perceive obstacles; an obstacle-aware expert is being trained.</figcaption>
+  mouth). An expert given 16 clearance rays (v4) did not learn to avoid obstacles: the steering-only teacher it imitated changed too few
+  decisions. Avoidance mostly needs a different set-up pose or a pull-up, so the next teacher must choose those too.</figcaption>
 </figure>
 
 <h3>Coach v4: an honest tie with the best baseline</h3>
@@ -289,8 +290,10 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
   pre-test improvement. Coach v4 outputs the tolerance and gain of a minimal-intervention law instead of λ directly, and estimates
   skill with a recursive belief instead of seeing it. It beats no coaching (+0.031 retained skill), a tuned fading schedule (+0.027),
   always-expert (+0.74) and coach v3 (+0.016), and is never significantly worse than the best baseline on any held-out family. It ties
-  tuned MIA. The reason is that the simulated task saturates: 46% of learners reach full skill with no coaching. We are now evaluating
-  on the harder real task (start anywhere, varied slots, obstacles) rather than tuning the learner model to favour the coach.
+  tuned MIA. The reason is that the simulated task saturates: 46% of learners reach full skill with no coaching. We then rebuilt the
+  session on the real task (start anywhere, route, varied slots with obstacles) instead of tuning the learner model to favour the coach.
+  Coach v5, trained there, gives the same verdict: +0.033 over no coaching, +0.040 over fading, a tie with MIA (+0.002 ± 0.004), with
+  52% of simulated learners still reaching full skill unassisted. Separating the two needs a learner model fitted to people.
 </p>
 <figure class="wide">
   <div class="plate"><img src="assets/coach_v4_paired.png" alt="Paired differences: v4 minus MIA and v4 minus fading-MIA overlap zero; v4 minus RBF is clearly positive"></div>
@@ -327,10 +330,11 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
     <tr><td>Dock from anywhere: route planner, road routes, no fixed start</td><td class="status s-ok">done (sim + fake game)</td></tr>
     <tr><td>Automatic map pickup: slots, obstacles, roads from the game files; roaming mode</td><td class="status s-ok">done (fake game)</td></tr>
     <tr><td>Expert v3.1 for any slot shape (97.2% held-out layouts)</td><td class="status s-ok">done (sim + fake game)</td></tr>
-    <tr><td>Obstacles: 0 contacts; 86.8% success when routed</td><td class="status s-todo">obstacle-aware expert training</td></tr>
-    <tr><td>Precise handoff from the route to the expert (tight yards)</td><td class="status s-todo">in progress</td></tr>
-    <tr><td>Coach v4 with skill belief: beats fading, ties tuned MIA</td><td class="status s-ok">done (sim)</td></tr>
-    <tr><td>Coach on the real task (start anywhere, varied slots)</td><td class="status s-todo">benchmark running</td></tr>
+    <tr><td>Obstacles: 0 contacts; 86.8% success when routed</td><td class="status s-todo">below the 95% target</td></tr>
+    <tr><td>Obstacle-sensing expert v4 (clearance rays): no better than v3.1; needs a stronger teacher</td><td class="status s-todo">negative result</td></tr>
+    <tr><td>Precise handoff from the route to the expert (≈1° achieved)</td><td class="status s-ok">built (fake game)</td></tr>
+    <tr><td>Council Bluffs warehouse: lot too tight even with a precise handoff</td><td class="status s-todo">refuse for now</td></tr>
+    <tr><td>Coach v4/v5 with skill belief: beats fading and no coaching, ties tuned MIA, also on the real task</td><td class="status s-ok">done (sim)</td></tr>
     <tr><td>Live ATS session: roaming, route, expert v3.1, coached run</td><td class="status s-todo">next ATS session</td></tr>
     <tr><td>Pilot study (Phase A fit, Phase B arms), protocol written</td><td class="status s-todo">needs participants</td></tr>
     <tr><td>Windows rig with wheel and force feedback</td><td class="status s-todo">needs hardware</td></tr>

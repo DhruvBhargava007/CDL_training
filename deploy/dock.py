@@ -394,7 +394,7 @@ class DockRunner:
             d.tel.logging = True
             d.start_recording()
             fol = self._plan(route)
-            pending, against, retries = None, False, 0
+            pending, against, retries, precise_done = None, False, 0, False
             r_steer, speed, route_dir = 0.0, None, 0
             while scorer.status == "running":
                 st = d.state()
@@ -407,6 +407,19 @@ class DockRunner:
                             raise Abort(f"route to the set-up took over {fol.limit:.0f} s")
                         r = fol.update(ctx.env.state)
                         still = abs(st.v) < 0.05
+                        if src is None and rcfg.precise and not precise_done:  # precision final approach
+                            goal = RD.handoff_pose(ctx.spec)
+                            pa = RD.PrecisionApproach(goal, ctx.env.params, rcfg)
+                            s_now = ctx.env.state
+                            early = (not r["done"] and r["leg"] == r["legs"] - 1 and r["dir"] > 0 and
+                                     pa.capturable(s_now) and pa.frame(s_now)[0] >= -(rcfg.final_run + 1.0))
+                            if early or (r["done"] and still and pa.capturable(s_now)):
+                                RD.precise_handoff(d, ctx, goal, rcfg, {"cmd.want": 0}, self.show)
+                                precise_done = True
+                                st = d.state()
+                                ctx.update(st, scorer)
+                                r = {**r, "done": True}
+                                still = abs(st.v) < 0.05
                         if src is not None and not r["done"] and r["dir"] and motion == -r["dir"] and \
                                 st.v * motion > 0.1:
                             against = True  # the learner drives against the route: replan once they stop
