@@ -533,8 +533,17 @@ class RouteSpeed:
         self.inner.reset(mask, fresh)
 
     def __call__(self):
+        if bool((self.use_pol & (self.pol_dir == 1)).any()):  # expert_v4b: the head only STARTS a pull-up; the
+            #   scripted rule decides how long it lasts (rl.expert.teacher_search.TriggerOverride; full override
+            #   aborted pull-ups early and dithered)
+            h = self.inner
+            while not hasattr(h, "pos_dist") and hasattr(h, "inner"):  # the HumanSpeed under any wrappers
+                h = h.inner
+            go = self.use_pol & (self.pol_dir == 1) & ~h.pulling & ~h.positioning
+            h.start = torch.where(go[:, None], h.env.state[:, :2], h.start)
+            h.by_hitch = h.by_hitch & ~go
+            h.pulling = h.pulling | go
         inner = self.inner()
-        inner = torch.where(self.use_pol, self.pol_dir, inner)
         out = torch.where(self.routing, self.dir, torch.where(self.closing, self.close_dir, inner))
         return torch.where(self.hold, 0, out)
 

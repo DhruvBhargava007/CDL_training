@@ -60,6 +60,11 @@ class SearchTeacher:
         e.snap_gear = e.gear[:, None].repeat(1, 4)
         plan = torch.arange(P, device=self.device).repeat(N)
         h = e.human
+        sh = src.human  # the student's pull-up state (a fresh rule would forget a pull-up in progress and label
+        #                 "continue" as reverse, teaching the student to abort pull-ups)
+        h.pulling, h.by_hitch = sh.pulling[rr].clone(), sh.by_hitch[rr].clone()
+        h.positioning, h.pos_dist = sh.positioning[rr].clone(), sh.pos_dist[rr].clone()
+        h.start = sh.start[rr].clone()
         pull = plan == 1
         h.pulling = h.pulling | pull
         h.by_hitch = h.by_hitch & ~pull
@@ -121,4 +126,22 @@ class DirOverride:
 
     def __getattr__(self, k):
         return getattr(self.inner, k)
+
+
+class TriggerOverride(DirOverride):
+    """Trigger-only direction: rows with use=True and dir == +1 START a HumanSpeed pull-up (as the search teacher's
+    plan 1); how long it lasts, when it stops, parking and everything else stay with the scripted rule. A memoryless
+    head cannot imitate the rule's pull-up hysteresis (drive forward until 14 m from where the pull-up began), so
+    full override (DirOverride) aborts pull-ups early and dithers (expert_v4b, 2026-12-01: 11% on the original
+    layout)."""
+
+    def __call__(self):
+        h = self.inner
+        go = self.use & (self.dir == 1) & ~h.pulling & ~h.positioning
+        if bool(go.any()):
+            st = h.env.state
+            h.start = torch.where(go[:, None], st[:, :2], h.start)
+            h.by_hitch = h.by_hitch & ~go
+            h.pulling = h.pulling | go
+        return h()
 

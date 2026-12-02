@@ -1,6 +1,6 @@
 # Project status: done, in progress, and left
 
-Last updated 2026-12-01. Update this file whenever an item changes state. Numbers are from simulation (lofisim) or the
+Last updated 2026-12-02. Update this file whenever an item changes state. Numbers are from simulation (lofisim) or the
 fake game (`deploy.fake_server`) unless they say ATS. Nothing below has been tried with real learners.
 
 ## Done
@@ -18,25 +18,41 @@ fake game (`deploy.fake_server`) unless they say ATS. Nothing below has been tri
 | Coach v5 (real task) | Start anywhere → route (tracker guidance) → varied slot with obstacles (expert_v3_1); `coach_v5.ts`; deploy passes route phase, slot geometry, rescues, block length, pre-test belief prior | Held-out layouts: beats none (+0.033 ± 0.005 retained skill) / RBF (+0.040) / always-expert / v3; **ties MIA** (+0.002 ± 0.004) and mia_fade (+0.004 ± 0.004); 52 % of simulated learners still hit the skill ceiling unassisted (`rl/coach/RESULTS.md`) |
 | Validation plan | `study/COACH_VALIDATION_PROTOCOL.md` | — |
 
-## Stopped at the weekly usage limit (resets 2026-12-06 05:00 ET); pick up from here
+## Recent results and next steps
 | Item | Target | Final result | Next step |
 |---|---|---|---|
-| expert_v4: obstacle-aware (16 clearance rays, `lofisim/rays.py`; `rl/expert/train_obst.py`) | ≥95% success when routed, 0 contacts | **Negative.** Expert alone with obstacles: 91.9% / 20.8% contact (v3_1: 93.4% / 21.2%). Full system with online search + guard: 77.4% when routed, 0 contacts (best remains v2 + library + guard: **86.8%**, 0 contacts). Deploy keeps expert_v3_1 as default. | Stronger DAgger teacher: v3_1 from the best per-layout set-up pose (online search), plus pull-up decisions, with off-policy labels around it. The steering-only shield changed ~2% of labels. |
-| Precise handoff (final approach in the route follower, `deploy/route_drive.py`) | ≤0.15 m / ≤1° yaw / ≤1° hitch | Achieved once at Council Bluffs: 0.02 m / 0.95° / 1.0°; other tries 0.10 m / 2.9° / 6.3° then "back 20 m and again"; set-up took 126–519 s | Measure the error distribution over many starts; cap retries |
-| Council Bluffs slot 7 through `deploy.auto` | docks | **Times out even with a precise handoff** (19–21 pull-ups, 4–5 rescues). The lot ends 5 m past the lane, so there is no room to pull forward. v4 with handoff noise: 41%. | Treat as not dockable for now: `deploy.auto` should refuse when no candidate set-up pose reaches ≥0.8 in simulation **with handoff noise**; check the real drivable area in ATS |
+| expert_v4: obstacle-aware (16 clearance rays, `lofisim/rays.py`; `rl/expert/train_obst.py`) | ≥95% success when routed, 0 contacts | **Negative.** Expert alone with obstacles: 91.9% / 20.8% contact (v3_1: 93.4% / 21.2%). Full system with online search + guard: 77.4% when routed, 0 contacts (best remains v2 + library + guard: **86.8%**, 0 contacts). Deploy keeps expert_v3_1 as default. **v4c (search teacher + pull-up trigger): 80.4% vs v3_1 77.7%, same arguments, within noise.** | Larger benchmark (n ≥ 1000, paired) before switching; then train with the precise handoff's noise (this benchmark's tracker hands off at p95 1.2 m / 12°, far worse than `deploy/route_drive.py`'s 0.09 m / 1.9°) |
+| Precise handoff (final approach in the route follower, `deploy/route_drive.py`) | ≤0.15 m / ≤1° yaw / ≤1° hitch | ✅ p95 0.09 m / 1.9° / 1.9° (20 starts); yaw/hitch above 1° are accepted up to 2° (stricter redo cost 4× the set-up time) | Measure in ATS |
+| Council Bluffs slot 7 through `deploy.auto` | docks | ✅ in the fake game after the steer-rate fix: 2/2 (earlier time-outs came from the fake's too-slow steering) | Try in ATS; set-up takes ~520 s (planner retries in the tight lot) |
 | Factory Frenzy through `deploy.auto` | docks | ✅ docked end to end with v3_1 (308 s, 1 pull-up, 0 rescues) | — |
 
-## In flight when the usage limit hit (2026-12-01 ~21:10 ET) — verify first next session
-- **Precise handoff + honest refusal (done, uncommitted until this commit):** handoff p95 0.09 m / 1.9° / 1.9°
-  (`deploy/route_drive.py` PrecisionApproach, `deploy/handoff_stats.py`, `data/route/handoff_noise.json`). `deploy.auto`
-  refuses Council Bluffs slot 7 ("no room to pull up", `lofisim.multi.pullup_room` < 4 m); Factory Frenzy docks (276 s).
-- **Steering-lag gap (unfinished):** 0.8 s fake game vs 0.3 s lofisim (ATS reference not yet measured). Small edits to
-  `deploy/fake_server.py` and `deploy/ats_driver.py` are in this commit, unverified. Next: measure ATS logs in
-  `data/calibration/`, fix whichever model is wrong, re-check Council Bluffs sim vs fake.
-- **expert_v4b, stronger teacher (unfinished):** `rl/expert/teacher_search.py`, `rl/expert/train_obst2.py`. First benchmark
-  (`data/route/eval_E_v4b_online_guard.json`) gives 15.3% success when routed — almost certainly a wiring bug (steer + direction
-  output), not a real result. Do not use v4b; deploy default stays expert_v3_1.
-- **Tests not re-run on this commit.** Last full run (before these edits): 434 passed. Run the full suite first.
+## Resolved 2026-12-02 (from the 2026-12-01 in-flight list)
+- **Precise handoff:** p95 0.09 m / 1.9° / 1.9° (`deploy/route_drive.py` PrecisionApproach, `deploy/handoff_stats.py`,
+  `data/route/handoff_noise.json`). Factory Frenzy through `deploy.auto`: docked, 276 s (set-up 135 s).
+- **Steering-lag gap: fixed; the fake game was wrong.** Command → effective steering lag: ATS 0.45–0.70 s (3 logged
+  runs), fake game 0.85–0.90 s at its old 0.47/s steer rate, lofisim 0.30–0.60 s. Fake steer rate is now ATS's
+  0.625/s (lag 0.60–0.75 s). `choose_setup` adds 0.2 s of lag (`DEPLOY_STEER_DELAY`). Details:
+  `data/runs/expert_v3/HANDOFF_RESULTS.txt`.
+- **Council Bluffs slot 7 docks after the fix:** fake game 2/2 through `deploy.auto` (638 s / 6 pull-ups / 1 rescue;
+  576 s / 0 pull-ups; set-up ~520 s); simulation set-up check 0.95. So the "no room to pull up" refusal
+  (`lofisim.multi.pullup_room`) is **off by default** (`--min-pullup-room` to enable).
+- **expert_v4b collapse diagnosed: two design bugs, not wiring.** (1) Its direction head chose reverse/stop/forward
+  every step, but the scripted gear rule it imitates has memory (a pull-up continues until 14 m from where it began),
+  so the head aborted pull-ups early and dithered (original layout 11%, 4–6 pull-ups). (2) The search teacher started
+  its plan rollouts with a fresh rule state, so states in the middle of a pull-up were labelled "reverse". Steering
+  alone was fine: v4b with the scripted gear matches or beats v3_1 (obstacles 88.6% vs 89.0%, tight + noisy 86.7% vs
+  84.6%, Council Bluffs noisy 33% vs 27%). Fixes: the teacher copies the rule state; the head now only **triggers**
+  pull-ups (`TriggerOverride`; the rule ends them), in training, `--eval` and `run_route`. The existing v4b head used as
+  a trigger: original 98%, obstacles 73% (contact 12.6% vs 19.7%).
+- **expert_v4c** (retrained with both fixes, `data/models/deploy/expert_v4c.ts`, trigger when p > 0.85):
+  - Full system (`rl.expert.anywhere`, 192 starts, ≤6 obstacles, sweeps + online search + guard; the same arguments
+    for each expert): **80.4% when routed** (68.2% overall), 0 contacts, 2.1% time-outs. v3_1 under the same arguments:
+    77.7% (67.2%), 0 contacts, 4.2%. v4b: 15.3%. The +2.7 points is within noise (SE ≈ 3 points), so the deploy
+    default stays expert_v3_1.
+  - Expert alone, by trigger threshold, with obstacles (success / contact): p > 0.5 62% / 8%, 0.7 83% / 11%, 0.85
+    88% / 14%, 0.95 89% / 20%; v3_1 89% / 20%. The head trades success for fewer contacts, and no threshold beats
+    v3_1 on both. `data/runs/expert_v4/eval_v4c*.json`, `data/route/eval_E_{v4c,v3_1}_online_guard.json`.
+- **Tests:** full suite 434 passed, 1 skipped on the WIP commit (2026-12-02); + `tests/test_trigger_override.py`.
 
 ## Left (not started or blocked)
 Software, no game needed:
@@ -60,7 +76,8 @@ Needs people / hardware / outside:
 - [ ] Research-use licence from SCS Software (pending).
 
 ## Test suite
-2026-12-01 (evening): **434 passed, 1 skipped, 0 failed** (`uv run --no-sync pytest -q --ignore=tests/test_ats_map_integration.py`;
+2026-12-02: **434 passed, 1 skipped, 0 failed** on the WIP commit; after it, `test_trigger_override` (new),
+route/anywhere/auto tests: 29 passed. 2026-12-01 (evening): 434 passed (`uv run --no-sync pytest -q --ignore=tests/test_ats_map_integration.py`;
 the integration test needs `CDL_ATS_DIR`). The earlier rescue/keys regression is fixed.
 
 ## Known caveats

@@ -29,7 +29,7 @@ from torch import nn
 
 from lofisim.multi import LayoutPool
 from lofisim.rays import RAY_KEYS
-from rl.expert.teacher_search import DirOverride, SearchTeacher
+from rl.expert.teacher_search import DirOverride, SearchTeacher, TriggerOverride
 from rl.expert.train_obst import N_V3, ObstAdapter, v4_keys
 
 I_NEAR = N_V3 + RAY_KEYS.index("near_dist")
@@ -48,8 +48,9 @@ class DirHead(nn.Module):
 class _PolicyV4b(nn.Module):
     """TorchScript: forward(x) = steering (as rl.export._Policy), direction(x) = -1 / 0 / +1."""
 
-    def __init__(self, mean, var, clip: float, actor, head):
+    def __init__(self, mean, var, clip: float, actor, head, trigger_p: float = 0.0):
         super().__init__()
+        self.trigger_p = trigger_p  # > 0: direction() is 1 (start a pull-up) when p(trigger) > trigger_p, else 0
         self.register_buffer("mean", mean.clone())
         self.register_buffer("std", (var + 1e-6).sqrt())
         self.clip = clip
@@ -63,6 +64,8 @@ class _PolicyV4b(nn.Module):
     @torch.jit.export
     def direction(self, x: torch.Tensor) -> torch.Tensor:
         z = ((x - self.mean) / self.std).clamp(-self.clip, self.clip)
+        if self.trigger_p > 0.0:
+            return (self.head(z).softmax(-1)[:, 2] > self.trigger_p).long()
         return self.head(z).argmax(-1) - 1
 
 
@@ -85,21 +88,23 @@ def save_student(path, ac, head, k, **meta):
     torch.save(out, path)
 
 
-def export_v4b(ckpt, out):
+def export_v4b(ckpt, out, trigger_p=0.0):
     ac, head, _, meta = load_student(ckpt, "cpu")
     ac.eval().requires_grad_(False)
     head.eval().requires_grad_(False)
     keys = v4_keys()
-    m = torch.jit.script(_PolicyV4b(ac.norm.mean, ac.norm.var, ac.norm.clip, ac.actor, head).eval())
+    m = torch.jit.script(_PolicyV4b(ac.norm.mean, ac.norm.var, ac.norm.clip, ac.actor, head, trigger_p).eval())
     spec = {"kind": "expert", "keys": keys, "source": str(ckpt), "meta": meta, "contract": "expert_v4b",
-            "direction": True}
+            "direction": True,
+            "dir_mode": meta.get("dir_mode", "full"), "trigger_p": trigger_p}
     torch.jit.save(m, out, _extra_files={"spec.json": json.dumps(spec)})
     return spec
 
 
-def eval_all(experts, n=2048, device="mps", seed=2, cases=None, log=print, steer_delay=None):
+def eval_all(experts, n=2048, device="mps", seed=2, cases=None, log=print, steer_delay=None, dir_mode="trigger", trigger_p=None):
     """Same layouts / cases as rl.expert.train_obst --eval, scripted gear rule (speed "human"); experts whose .ts
-    declares direction (expert_v4b) choose the direction themselves. {expert: {case: result}}."""
+    declares direction (expert_v4b) choose the direction themselves: dir_mode "trigger" (head only starts pull-ups,
+    TriggerOverride) or "full" (head picks reverse / stop / forward every step, DirOverride). {expert: {case: result}}."""
     from lofisim.slots import LayoutDist
     from rl.expert.train_obst import council_bluffs_spec, evaluate
     noise = (0.4, 0.105, 0.14)
@@ -116,9 +121,9 @@ def eval_all(experts, n=2048, device="mps", seed=2, cases=None, log=print, steer
         for ex in experts:
             kw = {"start_noise": nz} if nz else {}
             ad = ObstAdapter(pool.n, pool, device=device, seed=seed, speed="human", steer_delay=steer_delay, **kw)
-            pol, dfn = policy_any(ex, device)
+            pol, dfn = policy_any(ex, device, trigger_p)
             if dfn is not None:
-                over = DirOverride(ad.env.human, ad.num_envs, device)
+                over = (TriggerOverride if dir_mode == "trigger" else DirOverride)(ad.env.human, ad.num_envs, device)
                 ad.env.human = over
                 inner = pol
 
@@ -136,7 +141,7 @@ def obstacle_specs_(*a, **kw):
     return obstacle_specs(*a, **kw)
 
 
-def policy_any(path, device):
+def policy_any(path, device, trigger_p=None):
     """(steering fn obs48 -> (B,), direction fn or None) for 32-key (v3), 48-key (v4) and v4b experts."""
     from rl.export import load_expert_batched
     if str(path).endswith(".ts"):
@@ -150,6 +155,12 @@ def policy_any(path, device):
     k = torch.load(path, map_location="cpu", weights_only=True)
     f = load_expert_batched(path, device)
     n = k["obs_dim"]
+    if trigger_p is not None and "dir_head" in k:  # .pt with a head: trigger when p(start pull-up) > trigger_p
+        ac, head, _, _ = load_student(path, device)
+        ac.eval().requires_grad_(False)
+        head.eval().requires_grad_(False)
+        d = lambda obs: (head(ac.norm(obs[:, :n])).softmax(-1)[:, 2] > trigger_p).long()
+        return (lambda obs: f(obs[:, :n])), d
     return (lambda obs: f(obs[:, :n])), None
 
 
@@ -184,17 +195,23 @@ def main(argv=None):
     ap.add_argument("--eval-n", type=int, default=2048)
     ap.add_argument("--eval-delay", action="store_true", help="--eval with the random --steer-delay")
     ap.add_argument("--cases", nargs="*")
+    ap.add_argument("--dir-mode", choices=("trigger", "full"), default="trigger",
+                    help="how the direction head is used in training rollouts and --eval (trigger: it only starts "
+                         "pull-ups, the scripted rule ends them; full: reverse / stop / forward every step)")
+    ap.add_argument("--trigger-p", type=float, help="--eval of a .pt with a head: trigger a pull-up only when its "
+                    "probability exceeds this (default: .pt experts ignore the head)")
+    ap.add_argument("--trigger-weight", type=float, default=5.0, help="max loss weight of the rare trigger class")
     ap.add_argument("--json")
     ap.add_argument("--export")
     ap.add_argument("--ts")
     a = ap.parse_args(argv)
     if a.export:
-        print(json.dumps(export_v4b(a.export, a.ts)["contract"]))
+        print(json.dumps(export_v4b(a.export, a.ts, a.trigger_p or 0.0)["contract"]))
         return
     torch.set_num_threads(a.threads)
     if a.eval:
         res = eval_all(a.eval, a.eval_n, a.device, cases=a.cases,
-                       steer_delay=tuple(a.steer_delay) if a.eval_delay else None)
+                       steer_delay=tuple(a.steer_delay) if a.eval_delay else None, dir_mode=a.dir_mode, trigger_p=a.trigger_p)
         print(json.dumps(res))
         if a.json:
             with open(a.json, "w") as fh:
@@ -212,7 +229,7 @@ def main(argv=None):
     ad = ObstAdapter(a.num_envs, pool, device=dev, seed=a.seed, speed="human", start_noise=tuple(a.start_noise),
                      steer_delay=tuple(a.steer_delay) if a.steer_delay[1] > 0 else None)
     ad.set_mix(0.05)
-    over = DirOverride(ad.env.human, a.num_envs, dev)
+    over = (TriggerOverride if a.dir_mode == "trigger" else DirOverride)(ad.env.human, a.num_envs, dev)
     ad.env.human = over
     f32 = load_expert_batched(a.base, dev)
     teacher = SearchTeacher(pool, f32, dev, horizon_s=a.horizon)
@@ -242,25 +259,38 @@ def main(argv=None):
                         lab = teacher(ad, rows)
                         O.append(obs[rows].clone())
                         S.append(lab["steer"])
-                        D.append(lab["dir"] + 1)
+                        if a.dir_mode == "trigger":  # class 2 = start a pull-up now, 1 = leave it to the rule;
+                            #                          -1 (ignored by the loss) while a pull-up is already under way
+                            busy = over.inner.pulling[rows] | over.inner.positioning[rows]
+                            D.append(torch.where(busy, -1, torch.where(lab["plan"] == 1, 2, 1)))
+                        else:
+                            D.append(lab["dir"] + 1)
                         stats += torch.bincount(lab["plan"].cpu(), minlength=4)[:4].float()
                     far = torch.nonzero(~near & (torch.rand(a.num_envs, device=dev) < a.cheap_frac)).flatten()
                     if far.numel():  # cheap labels: base expert and the scripted gear rule
-                        hd = over.inner()  # NB: advances HumanSpeed's state like a normal step would
                         O.append(obs[far].clone())
                         S.append(base[far])
-                        D.append(hd[far] + 1)
+                        if a.dir_mode == "trigger":  # far from obstacles: no extra pull-ups beyond the rule's own
+                            busy = over.inner.pulling[far] | over.inner.positioning[far]
+                            D.append(torch.where(busy, -1, 1))
+                        else:
+                            hd = over.inner()  # NB: advances HumanSpeed's state like a normal step would
+                            D.append(hd[far] + 1)
                 act = torch.where(mix, base, st)
                 obs = ad.step(act[:, None]).obs
         buf = (buf + [(torch.cat(O), torch.cat(S), torch.cat(D))])[-a.keep:]
         Ob, Sb, Db = (torch.cat([b[i] for b in buf]) for i in range(3))
         ac.train()
+        cw = None
+        if a.dir_mode == "trigger":  # pull-up triggers are rare (a few % of labels): balance them
+            cnt = torch.bincount(Db[Db >= 0], minlength=3).float().clamp(min=1)
+            cw = torch.tensor([0.0, 1.0, min(a.trigger_weight, float(cnt[1] / cnt[2]))], device=dev)
         for _ in range(a.epochs):
             for idx in torch.randperm(len(Ob), device=dev).split(16384):
                 z = ac.norm(Ob[idx])
                 ls = ((ac.actor(z)[:, 0] - Sb[idx]) ** 2).mean()
-                ld = nn.functional.cross_entropy(head(z), Db[idx])
-                loss = ls + a.dir_coef * ld
+                ld = nn.functional.cross_entropy(head(z), Db[idx], ignore_index=-1, weight=cw)
+                loss = ls + a.dir_coef * ld if bool(torch.isfinite(ld)) else ls  # a batch of only ignored rows
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
@@ -268,8 +298,8 @@ def main(argv=None):
             f"(buffer {len(Ob)}), plans chosen {dict(zip(('cont', 'pull', 'minus', 'plus'), stats.tolist()))}, "
             f"mse {ls.item():.4f} ce {ld.item():.3f}, {time.time() - tr:.0f}s")
         save_student(a.out.replace(".pt", f"_r{r}.pt"), ac, head, ck, contract="expert_v4b", teacher="search",
-                     base=a.base, round=r)
-    save_student(a.out, ac, head, ck, contract="expert_v4b", teacher="search", base=a.base)
+                     base=a.base, round=r, dir_mode=a.dir_mode)
+    save_student(a.out, ac, head, ck, contract="expert_v4b", teacher="search", base=a.base, dir_mode=a.dir_mode)
     log(f"saved {a.out}")
 
 
