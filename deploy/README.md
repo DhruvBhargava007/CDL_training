@@ -297,7 +297,7 @@ status, record through the hub, the plugin protocol, anchor and an expert attemp
 What the fake does like ATS: hello and every config event on connect (model origins away from the axles, so
 `rig_params` and `truck_state` do real work; L1, hitch offset and L2 come back exactly from the YAML rig); one
 telemetry client at a time; `state` messages and frozen frames while paused; the measured steering (a rate command,
-+u steers right, ~0.47/s of effective steering at |u| = 1, 0 holds) and selector (gearup / geardown step
++u steers right, ~0.625/s of effective steering at |u| = 1, 0 holds) and selector (gearup / geardown step
 R ← N → D, geardrive / gearreverse do nothing, `truck.engine.gear` 0 when parked); the input plugin's messages,
 replies and errors, arm refused while paused / unfocused / releasing, 200 ms watchdogs, fades, slew, pedal cap and
 rise rate, button pulses with the 4-deep press queue and `busy`, device deactivation on pause / focus loss /

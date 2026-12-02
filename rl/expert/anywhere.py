@@ -404,7 +404,12 @@ def layout_policy(expert, scenario, layouts):
         statics.append(LayoutObs(sp).static)
     statics = torch.stack(statics)
 
-    def pol(adapter, obs):
+    has_dir = False
+    if str(expert).endswith(".ts"):
+        has_dir = bool(json.loads(extra["spec.json"]).get("direction"))
+        mod = torch.jit.load(expert, map_location="cpu") if has_dir else None
+
+    def feats(adapter, obs):
         env = adapter.env
         st = statics if statics.shape[0] == env.B else statics[getattr(adapter, "layout_rows", slice(None))]
         rects = env.sc.rects(env.state, env.params)
@@ -414,7 +419,12 @@ def layout_policy(expert, scenario, layouts):
         if n_in > 32:  # expert_v4: + lofisim.rays features
             from lofisim.rays import scenario_ray_features
             x = torch.cat([x, scenario_ray_features(env.sc, env.state, env.params)], -1)
-        return f(x)
+        return x
+
+    def pol(adapter, obs):
+        return f(feats(adapter, obs))
+    if has_dir:  # expert_v4b: its own forward / stop / reverse choice (run_route uses it while docking)
+        pol.direction = lambda adapter, obs: mod.direction(feats(adapter, obs).cpu()).to(obs.device)
     return pol
 
 
@@ -516,12 +526,15 @@ class RouteSpeed:
         self.hold = torch.zeros(B, dtype=torch.bool, device=device)      # guard: stop now
         self.closing = torch.zeros(B, dtype=torch.bool, device=device)   # slot plans: closed-loop reverse-in
         self.close_dir = torch.zeros(B, dtype=torch.long, device=device)
+        self.use_pol = torch.zeros(B, dtype=torch.bool, device=device)  # expert_v4b direction while docking
+        self.pol_dir = torch.zeros(B, dtype=torch.long, device=device)
 
     def reset(self, mask, fresh):
         self.inner.reset(mask, fresh)
 
     def __call__(self):
         inner = self.inner()
+        inner = torch.where(self.use_pol, self.pol_dir, inner)
         out = torch.where(self.routing, self.dir, torch.where(self.closing, self.close_dir, inner))
         return torch.where(self.hold, 0, out)
 
@@ -611,6 +624,9 @@ def run_route(adapter, policy, starts, paths, goals=None, closure_rows=None, gua
             env._snapshot(hand, torch.zeros_like(env.gear))
             obs = adapter._cat(env._obs())
         steer_e = policy(adapter, obs).reshape(B)
+        if hasattr(policy, "direction"):  # expert_v4b: its own gear choice while docking (not during a guard pull)
+            speed.pol_dir = policy.direction(adapter, obs).long().to(d)
+            speed.use_pol = ~routing & ~speed.closing & ~(guard_pulls.bool() & speed.inner.pulling)
         if bool(speed.closing.any()):  # slot plans after the route: closed-loop reverse-in (as planned); a bad
             #                              entry or a stop outside the tolerance aborts (the caller re-plans)
             err = env.sc.trailer_errors(env.state, env.params)

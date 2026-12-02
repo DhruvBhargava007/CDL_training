@@ -75,6 +75,8 @@ class RouteDriveConfig:
     precise_qf: tuple = (100.0, 1000.0, 3000.0)  # terminal weights (finite-horizon schedule); None: steady-state LQR
     precise_corrections: int = 2  # straight back-and-forth runs when it stops outside precise_tol
     precise_redo: int = 1  # yaw / hitch outside precise_tol: reverse along the goal line and approach again
+    precise_redo_factor: float = 2.0  # redo only when yaw or hitch exceeds this x precise_tol (2 deg)
+    precise_time_cap: float = 150.0  # s of precision driving before handing off as is (no further redo)
     precise_redo_m: float = 20.0  # m backed along the goal line before the repeated approach
 
 
@@ -396,9 +398,14 @@ def precise_handoff(driver, ctx, goal, cfg=RouteDriveConfig(), extra=None, show=
     """Drive the PrecisionApproach to the goal, then up to cfg.precise_corrections straight correcting runs
     (forward when short of the goal, reverse when past it); if yaw or hitch is still outside cfg.precise_tol, back
     up along the goal line (precise_redo_m) and approach again (precise_redo times). Returns the final goal_error()."""
+    t0 = driver.clock()
     err = _precise_once(driver, ctx, goal, cfg, extra, show)
     for _ in range(cfg.precise_redo):
-        if err[1] <= cfg.precise_tol[1] and err[2] <= cfg.precise_tol[2]:
+        f = cfg.precise_redo_factor  # a redo (route back ~20 m + approach) costs minutes: only for clear misses
+        if err[1] <= f * cfg.precise_tol[1] and err[2] <= f * cfg.precise_tol[2]:
+            break
+        if driver.clock() - t0 > cfg.precise_time_cap:
+            show(f"  precise handoff: {_err(err)} after {driver.clock() - t0:.0f} s, time cap: handing off")
             break
         show(f"  precise handoff: {_err(err)} -> back {cfg.precise_redo_m:g} m along the line and again")
         if not back_along_line(driver, ctx, goal, cfg, extra):
@@ -508,7 +515,7 @@ def drive_route(driver, ctx, goal=None, cfg=RouteDriveConfig(), show=print, extr
     if within(goal_error(s, goal), cfg.handoff_tol) and abs(float(s[0, K.V])) < 0.05:
         out.update(status="ok", time_s=0.0, plan_s=0.0, drive_s=0.0, error=_err(goal_error(s, goal)))
         return out
-    plan_s, retries, fol, pa = 0.0, 0, None, None
+    plan_s, retries, fol, pa, precise_used = 0.0, 0, None, None, False
     steer, motion, speed, k = 0.0, 0, cfg.slow, 0
     while True:
         if fol is None:
@@ -537,7 +544,7 @@ def drive_route(driver, ctx, goal=None, cfg=RouteDriveConfig(), show=print, extr
         if k % every == 0:
             s = ctx.scenario_state(st)
             r = fol.update(s)
-            if pa is not None and not r["done"] and r["leg"] == r["legs"] - 1 and r["dir"] > 0 and \
+            if pa is not None and not precise_used and not r["done"] and r["leg"] == r["legs"] - 1 and r["dir"] > 0 and \
                     pa.capturable(s) and pa.frame(s)[0] >= -(cfg.final_run + 1.0):
                 r["done"] = True  # on the straight finish: the precision approach takes over without stopping
             steer, motion, speed = r["steer"], r["dir"], r["speed"]
@@ -548,8 +555,9 @@ def drive_route(driver, ctx, goal=None, cfg=RouteDriveConfig(), show=print, extr
                 fol = None
                 continue
             if r["done"]:
-                if pa is not None and pa.capturable(ctx.scenario_state(d.state())):
+                if pa is not None and not precise_used and pa.capturable(ctx.scenario_state(d.state())):
                     precise_handoff(d, ctx, goal, cfg, extra, show)
+                    precise_used = True  # once per drive_route (retries hand off from wherever they arrive)
                 d.stop(park=False, extra={**extra, "cmd.route": 1})
                 s = ctx.scenario_state(d.state())
                 err = goal_error(s, goal)

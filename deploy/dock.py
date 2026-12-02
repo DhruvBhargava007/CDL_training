@@ -87,6 +87,7 @@ class DockObs:
         # features; load_expert() turns this on when the expert declares them
         self.need_layout, self._layout = False, None
         self.need_rays = False  # contract expert_v4: + lofisim.rays.RAY_KEYS (obstacle clearance rays)
+        self.dir_fn = None  # contract expert_v4b: the expert's own direction (obs dict -> -1 / 0 / +1)
 
     def layout_obs(self):
         """dict of the 7 lofisim.multi.LAYOUT_OBS values for the current state (static slot/yard features from the
@@ -152,7 +153,9 @@ class DockObs:
             e.next_cp = torch.tensor([self.cp])
 
     def want(self):
-        w = self.env.human()
+        w = self.env.human()  # also keeps the scripted rule's state current
+        if self.dir_fn is not None:  # expert_v4b decides forward / stop / reverse itself
+            w = torch.tensor([int(self.dir_fn(self.obs()))])
         self.env.want = w
         return int(w[0])
 
@@ -201,6 +204,8 @@ def load_expert(spec, dock_obs=None):
             dock_obs.need_layout = True
         if dock_obs is not None and any(k in RAY_KEYS for k in e.keys):
             dock_obs.need_rays = True
+        if dock_obs is not None and (getattr(e, "spec", None) or {}).get("direction"):
+            dock_obs.dir_fn = lambda obs: int(e.module.direction(e.vector(obs))[0])
         return e
     k = torch.load(spec, map_location="cpu", weights_only=True)
     n_e, n_l = len(ex.EXPERT_KEYS), len(LAYOUT_OBS)

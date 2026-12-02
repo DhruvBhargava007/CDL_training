@@ -568,3 +568,18 @@ class LayoutObs:
 
     def as_dict(self, state, params):
         return dict(zip(LAYOUT_OBS, self(state, params)[0].tolist()))
+
+
+MIN_PULLUP_ROOM = None  # m of forward room beyond the box mouth to require (deploy.auto --min-pullup-room); None:
+#                         not checked. 4 m refused Council Bluffs slot 7 (-0.1 m), but that slot docks in the
+#                         ATS-calibrated fake game (2/2, 2026-12-01), so the rule is off by default
+
+
+def pullup_room(spec):
+    """m of free yard straight out of the box mouth beyond a straight rig whose trailer rear is at the opening
+    (front_room of static_features minus the rig length L1 + front overhang + L2 + rear overhang). Recover-first
+    docking needs pull-ups at the mouth; with less than MIN_PULLUP_ROOM a misaligned entry cannot be corrected
+    (Council Bluffs warehouse slot 7: about 1 m, every misaligned attempt timed out)."""
+    t, r = spec["rig"]["tractor"], spec["rig"]["trailer"]
+    length = t["L1"] + t["front_overhang"] + r["L2"] + r["rear_overhang"]
+    return static_features(canonical_spec(spec))["front_room"] - length

@@ -26,6 +26,18 @@ fake game (`deploy.fake_server`) unless they say ATS. Nothing below has been tri
 | Council Bluffs slot 7 through `deploy.auto` | docks | **Times out even with a precise handoff** (19–21 pull-ups, 4–5 rescues). The lot ends 5 m past the lane, so there is no room to pull forward. v4 with handoff noise: 41%. | Treat as not dockable for now: `deploy.auto` should refuse when no candidate set-up pose reaches ≥0.8 in simulation **with handoff noise**; check the real drivable area in ATS |
 | Factory Frenzy through `deploy.auto` | docks | ✅ docked end to end with v3_1 (308 s, 1 pull-up, 0 rescues) | — |
 
+## In flight when the usage limit hit (2026-12-01 ~21:10 ET) — verify first next session
+- **Precise handoff + honest refusal (done, uncommitted until this commit):** handoff p95 0.09 m / 1.9° / 1.9°
+  (`deploy/route_drive.py` PrecisionApproach, `deploy/handoff_stats.py`, `data/route/handoff_noise.json`). `deploy.auto`
+  refuses Council Bluffs slot 7 ("no room to pull up", `lofisim.multi.pullup_room` < 4 m); Factory Frenzy docks (276 s).
+- **Steering-lag gap (unfinished):** 0.8 s fake game vs 0.3 s lofisim (ATS reference not yet measured). Small edits to
+  `deploy/fake_server.py` and `deploy/ats_driver.py` are in this commit, unverified. Next: measure ATS logs in
+  `data/calibration/`, fix whichever model is wrong, re-check Council Bluffs sim vs fake.
+- **expert_v4b, stronger teacher (unfinished):** `rl/expert/teacher_search.py`, `rl/expert/train_obst2.py`. First benchmark
+  (`data/route/eval_E_v4b_online_guard.json`) gives 15.3% success when routed — almost certainly a wiring bug (steer + direction
+  output), not a real result. Do not use v4b; deploy default stays expert_v3_1.
+- **Tests not re-run on this commit.** Last full run (before these edits): 434 passed. Run the full suite first.
+
 ## Left (not started or blocked)
 Software, no game needed:
 - [ ] Coach: v5 was trained with expert_v3 guidance, and is evaluated and exported with expert_v3_1. Retrain with v3_1/v4 if the guidance changes materially. Separating the learned coach from MIA needs learner and learning rates fitted to pilot data, since the simulated learners saturate.

@@ -42,11 +42,48 @@ def v4_keys():
 
 
 class ObstAdapter(MultiAdapter):
-    """MultiAdapter whose observation also carries lofisim.rays features (48 columns)."""
+    """MultiAdapter whose observation also carries lofisim.rays features (48 columns). steer_delay=(lo, hi) s: an
+    extra command-to-steering lag per env, uniform in [lo, hi] (whole control steps), redrawn every attempt (the
+    deploy loop lags lofisim by ~0.5 s: rl.expert.eval_slots.DEPLOY_STEER_DELAY)."""
 
-    def __init__(self, *a, **kw):
+    def __init__(self, *a, steer_delay=None, **kw):
         super().__init__(*a, **kw)
         self.obs_dim = N_V3 + len(RAY_KEYS)
+        self.delay_range = steer_delay
+        self.kmax = 0 if not steer_delay else round(steer_delay[1] / self.dt)
+        B = self.num_envs
+        self.k = torch.zeros(B, dtype=torch.long, device=self.device)
+        self.dq = torch.zeros(B, self.kmax + 1, device=self.device)
+        self.fresh_q = torch.ones(B, dtype=torch.bool, device=self.device)
+        if steer_delay:
+            self._draw_delay(torch.ones(B, dtype=torch.bool, device=self.device))
+
+    def _draw_delay(self, m):
+        lo, hi = (round(v / self.dt) for v in self.delay_range)
+        k = torch.randint(lo, hi + 1, (self.num_envs,), device=self.device, generator=self.gen)
+        self.k = torch.where(m, k, self.k)
+        self.fresh_q = self.fresh_q | m
+
+    def reset(self, mask=None):
+        out = super().reset(mask)
+        if self.kmax:
+            self._draw_delay(torch.ones(self.num_envs, dtype=torch.bool, device=self.device) if mask is None
+                             else mask)
+        return out
+
+    def step(self, action):
+        if not self.kmax:
+            return super().step(action)
+        a = action.reshape(self.num_envs, -1)[:, 0]
+        q = torch.cat([a[:, None], self.dq[:, :-1]], 1)
+        q = torch.where(self.fresh_q[:, None], a[:, None].expand_as(q), q)  # a new attempt: no stale commands
+        self.dq, self.fresh_q = q, torch.zeros_like(self.fresh_q)
+        applied = q.gather(1, self.k[:, None])
+        s = super().step(applied)
+        done = s.terminated | s.truncated
+        if bool(done.any()):
+            self._draw_delay(done)
+        return s
 
     def rays(self, state=None, params=None):
         e = self.env

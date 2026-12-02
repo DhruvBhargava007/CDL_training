@@ -14,7 +14,7 @@ SIGUSR1 toggles pause and SIGUSR2 toggles focus. Without focus the game keeps ru
 device, as when ATS is in the background.
 
 The game side follows what was measured in ATS 1.62 (deploy/ats_driver.py DriverConfig): the semantical steering
-input is a RATE command (+u steers right, ~0.47/s of effective steering at |u| = 1, 0 holds), the automatic
+input is a RATE command (+u steers right, ~0.625/s of effective steering at |u| = 1, 0 holds), the automatic
 selector steps R <- N -> D on gearup / geardown (geardrive / gearreverse do nothing), aforward = throttle,
 abackward = brake. --steer-model position / --shift-mode direct give deploy.fake_ats's simpler game instead.
 Longitudinal dynamics, idle creep, braking and quickload timing are deploy.fake_ats ASSUMPTIONS, not ATS.
@@ -464,7 +464,7 @@ class GameWorld(FakeATS):
     """deploy.fake_ats's world (lofisim plant, longitudinal model, gears, parking brake, pause, quickload) with the
     input plugin emulated by Plugin and the game-side steering / shifting measured in ATS."""
 
-    def __init__(self, x, z, yaw, hitch, geom, steer_model="rate", shift_mode="updown", steer_rate=0.47,
+    def __init__(self, x, z, yaw, hitch, geom, steer_model="rate", shift_mode="updown", steer_rate=0.625,
                  creep=0.3, emit=None):
         self._emit = None  # FakeATS.__init__ calls frame() before we are ready
         super().__init__(x=x, z=z, yaw=yaw, hitch=hitch, creep=creep, **geom)
@@ -906,7 +906,11 @@ def build_parser():
     ap.add_argument("--steer-model", choices=("rate", "position"), default="rate",
                     help="rate: ATS as measured (deploy default); position: analog axis like deploy.fake_ats")
     ap.add_argument("--shift-mode", choices=("updown", "direct"), default="updown")
-    ap.add_argument("--steer-rate", type=float, default=0.47, help="effective steering per s at |u| = 1 (rate model)")
+    ap.add_argument("--steer-rate", type=float, default=0.625,
+                    help="effective steering per s at |u| = 1 (rate model). 0.625 = ATS: steer_rate_p99 0.436 rad/s /"
+                         " max_steer 0.698 in data/calibration/vnl56_dry53f_fit.json, and the p99 slew of the ATS"
+                         " expert runs (2026-11-26/30); was 0.47, which made the fake's command-to-steering lag"
+                         " 0.85-0.9 s against 0.45-0.7 s in ATS")
     ap.add_argument("--creep", type=float, default=0.3, help="idle creep m/s (ASSUMPTION)")
     ap.add_argument("--paused", action="store_true", help="start paused")
     ap.add_argument("--quiet", action="store_true")

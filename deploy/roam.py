@@ -153,6 +153,12 @@ class Assessor:
                     why.append("no collision-free set-up pose")
                 if obstacles_in_box(spec):
                     why.append("obstacle inside the slot")
+                need = getattr(a, "min_pullup_room", None)
+                if self.per_layout and need is not None:
+                    from lofisim.multi import pullup_room
+                    room = pullup_room(spec)
+                    if room < need:
+                        why.append(f"no room to pull up at the slot ({room:.1f} m < {need:g} m)")
                 if not why:
                     # a slot-shape expert sees the yard and obstacles: one sweep library per layout (~30 s to
                     # build), so roaming only uses cached ones and leaves the rest to the lock (status "fit")

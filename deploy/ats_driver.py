@@ -166,7 +166,8 @@ class DriverConfig:
     reverse_swap: bool = False
     invert: bool = False  # flip the steering sign sent to the game (if test 2 of deploy/README.md says so)
     # Measured in ATS 1.62 (2026-11-25): the semantical `steering` mix is a RATE command like keyboard steering.
-    # |u| sets how fast effective steering moves (about 0.47/s at |u| = 1), 0 holds, and +u steers RIGHT.
+    # |u| sets how fast effective steering moves (about 0.625/s at |u| = 1, data/calibration/vnl56_dry53f_fit.json
+    # steer_rate_p99 / max_steer), 0 holds, and +u steers RIGHT.
     # "rate" closes the loop on truck.effective.steering so callers still pass a target position.
     # Real automatic (measured 2026-11-25): geardrive/gearreverse do nothing; the selector moves one step per
     # gearup / geardown press (keyboard Shift / Ctrl), so R <- N -> D. "direct" uses geardrive/gearreverse.

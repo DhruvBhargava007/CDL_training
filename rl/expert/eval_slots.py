@@ -11,6 +11,8 @@ cones, front room. Prints JSON; --json writes it.
 """
 import argparse
 import json
+import math
+from pathlib import Path
 
 import torch
 
@@ -178,15 +180,63 @@ HANDOFF_NOISE = (0.35, 0.03, 0.045)  # m, rad, rad: uniform half-widths ~ a rout
 #                                      2.4 deg hitch logged by deploy.auto at Council Bluffs, 2026-12-01)
 
 
+HANDOFF_NOISE_FILE = Path(__file__).resolve().parents[2] / "data/route/handoff_noise.json"
+
+
+def handoff_noise_samples(path=None):
+    """(N, 3) measured |handoff errors| (position m, tractor yaw rad, hitch rad) from deploy.handoff_stats
+    (--write-noise), or None if the file is missing."""
+    import json
+    p = Path(path or HANDOFF_NOISE_FILE)
+    if not p.exists():
+        return None
+    d = json.loads(p.read_text())
+    return torch.tensor(d["samples"], dtype=torch.float32).reshape(-1, 3)
+
+
+def sample_handoff_errors(samples, n, gen):
+    """(n, 4) signed (dx, dz, dyaw, dhitch) start perturbations drawn from measured |errors| (rows of samples),
+    with random direction for the position error and random signs for yaw and hitch."""
+    i = torch.randint(0, samples.shape[0], (n,), generator=gen)
+    r, yaw, h = samples[i, 0], samples[i, 1], samples[i, 2]
+    ang = torch.rand(n, generator=gen) * 2 * math.pi
+    sgn = lambda: torch.where(torch.rand(n, generator=gen) < 0.5, -1.0, 1.0)
+    return torch.stack([r * ang.cos(), r * ang.sin(), yaw * sgn(), h * sgn()], -1)
+
+
+DEPLOY_STEER_DELAY = 0.2  # s: extra command-to-steering lag of the deploy loop over lofisim's. Cross-correlation of
+#                            cmd.steer vs truck.effective.steering: ATS expert runs 0.45-0.7 s (2026-11-26/30), the
+#                            rate-steering fake game 0.6-0.75 s (after fixing its steer rate to ATS's 0.625/s; it was
+#                            0.85-0.9 s at 0.47/s), lofisim 0.3-0.6 s (2026-12-01)
+
+
+def delayed_policy(policy, delay_s, dt=0.1):
+    """policy(obs) whose outputs are applied delay_s later (FIFO of control steps; the first steps repeat the
+    first command)."""
+    k = round(delay_s / dt)
+    if k <= 0:
+        return policy
+    q = []
+
+    def f(obs):
+        a = policy(obs)
+        if q and q[0].shape != a.shape:
+            q.clear()
+        q.append(a)
+        return q.pop(0) if len(q) > k else q[0]
+    return f
+
+
 @torch.no_grad()
 def choose_setup(spec, policy, Rs=(14.8, 16.5, 17.0, 18.5, 19.0, 21.2, 23.0), leads=(-0.2, 1.0, 2.0, 4.0), per=64,
-                 seed=5, device="cpu", speed="mix", start_noise=HANDOFF_NOISE):
+                 seed=5, device="cpu", speed="mix", start_noise=None, steer_delay=DEPLOY_STEER_DELAY):
     """Simulation-checked handoff pose for one layout: try lofisim.slots.setup_pose(spec, R=R, lead_in=L) for
     every (R, L), run `per` attempts each with the scenario's rig (training ranges for creep / steer rate / timing)
     and return (best pose (x, z, yaw, hitch), {(R, L): success}). Candidates whose rig footprint is not clear at the
-    pose are skipped. start_noise: uniform handoff error half-widths (position m, tractor yaw rad, hitch rad),
-    e.g. (0.35, 0.03, 0.045) for the route tracker's typical arrival error; a pose that only works from an exact
-    handoff then scores low. The analytic setup_pose (R 21.2, lead -0.2) is the trained default; tight yards (e.g. the
+    pose are skipped. start_noise: uniform handoff error half-widths (position m, tractor yaw rad, hitch rad); None
+    (default): the measured handoff errors in HANDOFF_NOISE_FILE (deploy.handoff_stats --write-noise), resampled
+    with random signs / directions, else HANDOFF_NOISE. A pose that only works from an exact handoff scores low.
+    steer_delay: the deploy loop's extra steering lag (DEPLOY_STEER_DELAY), applied to the policy's commands. The analytic setup_pose (R 21.2, lead -0.2) is the trained default; tight yards (e.g. the
     Council Bluffs warehouse) need another (R, L), which this finds."""
     import copy
 
@@ -219,11 +269,22 @@ def choose_setup(spec, policy, Rs=(14.8, 16.5, 17.0, 18.5, 19.0, 21.2, 23.0), le
     import yaml
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as fh:
         yaml.safe_dump(base, fh)
+    samples = handoff_noise_samples() if start_noise is None else None
+    uniform = HANDOFF_NOISE if start_noise is None and samples is None else (start_noise or (0.0, 0.0, 0.0))
     ad = MultiAdapter(n, pool, device=device, seed=seed, speed=speed, ranges=scenario_ranges(fh.name),
-                      start_noise=tuple(start_noise))
+                      start_noise=(0.0, 0.0, 0.0) if samples is not None else tuple(uniform))
     use_stop_aware(ad, seed)
     ad.env.set_layouts(torch.arange(n, device=ad.device) % len(specs))
-    o = run_episodes(ad, lambda adapter, obs: policy(obs))
+    if samples is not None:  # measured handoff errors: a fixed signed perturbation of every env's start
+        pert = sample_handoff_errors(samples, n, torch.Generator().manual_seed(seed)).to(ad.device)
+        env, gather = ad.env, ad.env._gather
+
+        def perturbed(m, idx, init=False):
+            gather(m, idx, init)
+            env.start_b = env.start_b + pert
+        env._gather = perturbed
+    pol = delayed_policy(policy, steer_delay, ad.dt)
+    o = run_episodes(ad, lambda adapter, obs: pol(obs))
     s = o["success"].float().cpu().reshape(per, len(specs)).mean(0).tolist()
     table = {(c[0], c[1]): v for c, v in zip(cells, s)}
     best = max(range(len(cells)), key=lambda i: s[i])

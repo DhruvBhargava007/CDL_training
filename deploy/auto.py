@@ -403,14 +403,21 @@ def clear_setups(spec, expert, a, show, build_missing=True):
 def fitted_setup(spec, expert, start, a, show):
     """Slot-shape expert: the simulation-checked set-up pose of rl.expert.eval_slots.choose_setup (lofisim.slots
     setup_pose over (R, lead-in) candidates, `per` attempts each in this layout) and a route to it. Returns the
-    plan_setup() tuple, or None (no candidate reaches --fit-success, or no route): then the sweep library decides."""
+    plan_setup() tuple, or None (no route): then the sweep library decides. Raises Refusal when the slot leaves no
+    room to pull up at the box mouth (lofisim.multi.pullup_room) or no candidate reaches --fit-success (simulated
+    under the measured handoff errors and the deploy steering lag, rl.expert.eval_slots.choose_setup)."""
     import torch
 
     from lofisim import sweeps as SW
+    from lofisim.multi import MIN_PULLUP_ROOM, pullup_room
     from rl.expert.eval_slots import choose_setup
     from rl.export import load_expert_batched
 
     from .route_drive import RouteDriveConfig, plan_route
+    room, need = pullup_room(spec), getattr(a, "min_pullup_room", MIN_PULLUP_ROOM)
+    if need is not None and room < need:
+        raise Refusal(f"no room to pull up at the slot: {room:.1f} m of yard beyond a straight rig at the box mouth "
+                      f"(needs {need:g} m, --min-pullup-room); a misaligned entry could not be corrected")
     t0 = time.monotonic()
     f = load_expert_batched(str(expert))
     try:
@@ -423,8 +430,9 @@ def fitted_setup(spec, expert, start, a, show):
          + ", ".join(f"R {k[0]:g} lead {k[1]:g}: {v:.2f}" for k, v in rank[:3]))
     p = max(table.values())
     if p < a.fit_success:
-        show(f"  best fitted set-up {p:.2f} < {a.fit_success:g}: falling back to the sweep library")
-        return None
+        raise Refusal(f"no set-up pose docks reliably: best {p:.2f} < {a.fit_success:g} in {a.fit_per} simulations "
+                      "per candidate under the measured handoff errors (data/route/handoff_noise.json) and the "
+                      "deploy steering lag")
     params, sc = SW.nominal_params(spec)
     t1 = time.monotonic()
     path, info = plan_route(sc, params, torch.tensor(start, dtype=torch.float32), torch.tensor(best),
@@ -666,6 +674,9 @@ def build_parser():
     ap.add_argument("--near-yaw", type=float, default=12.0, help="deg, with --near-pos")
     ap.add_argument("--fit-success", type=float, default=0.8, help="slot-shape expert: a choose_setup set-up pose "
                                                                     "with at least this sim success is used")
+    ap.add_argument("--min-pullup-room", type=float, default=None, help="slot-shape expert: refuse a slot with less "
+                    "than this many m of yard beyond a straight rig at the box mouth (lofisim.multi.pullup_room); "
+                    "default: not checked")
     ap.add_argument("--fit-per", type=int, default=64, help="choose_setup simulations per candidate pose")
     ap.add_argument("--no-fit", action="store_true", help="skip choose_setup (sweep library only)")
     ap.add_argument("--no-route-check", action="store_true")
