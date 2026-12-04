@@ -34,6 +34,26 @@ fake game (`deploy.fake_server`) unless they say ATS. Nothing below has been tri
   (stopped by hand). Cause: ATS's slow rate-steering (about 3 s lock to lock) against an expert that swings full
   lock. lofisim's steering lag is too optimistic for ATS at 1 m/s. **Next:** calibrate lofisim's steering lag/rate
   against this log and the earlier ATS runs, then re-check 1 m/s; until then use `--creep 0.5` in ATS.
+- **How to run the expert from wherever the truck stands (what worked on 2026-12-03):** ATS open in Factory Frenzy,
+  windowed, rig parked inside the yard (the blue area on the roaming map) with the trailer roughly straight.
+  1. Get the dock scenario once (it writes `scenarios/alley_dock_v1_vnl56_auto_<stamp>.yaml`; nothing moves):
+     `uv run --no-sync python -m deploy.auto --lesson training_course --radius 160`
+  2. Rewrite its start to the truck's current pose (writes `<scenario>_here.yaml`):
+     ```bash
+     S=scenarios/alley_dock_v1_vnl56_auto_<stamp>.yaml
+     uv run --no-sync python -c "
+     import sys, yaml; from deploy.auto import telemetry_pose, scenario_pose
+     src = sys.argv[1]; spec = yaml.safe_load(open(src))
+     x, z, yaw, h = scenario_pose(spec, telemetry_pose())
+     spec['start'] = {**spec['start'], 'tractor_rear_axle': [x, z], 'tractor_yaw': yaw, 'hitch': h}
+     yaml.safe_dump(spec, open(src.replace('.yaml', '_here.yaml'), 'w'), sort_keys=False)" $S
+     ```
+  3. Optional simulation check from this pose (~30 s; look at `success` under `all`; 0.99 on 2026-12-03):
+     `uv run --no-sync python -m rl.expert.evaluate --scenario ${S%.yaml}_here.yaml --expert data/models/deploy/expert_v3_1.ts --n 256 --rig scenario --gear stopaware`
+  4. Run, then click into ATS within the 15 s countdown and leave it in front (Esc in ATS stops):
+     `uv run --no-sync python -m deploy.expert --scenario ${S%.yaml}_here.yaml --expert data/models/deploy/expert_v3_1.ts --yard-confirmed --creep 0.5 --delay 15`
+  The route phase is skipped (start = current pose), so the expert backs in straight away. Use a fresh `_here` file
+  after moving the truck.
 - **Problems found on the way:**
   - The lesson spawn was 122 m from the dock, past the default 120 m pickup radius (`--radius 160` needed).
   - The academy dock's yard is only a fallback 75 × 71 m box (no paved area in the map data). A start with the
