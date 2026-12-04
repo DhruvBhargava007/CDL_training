@@ -67,7 +67,7 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
 
 <div class="wrap">
 <header>
-  <div class="kicker">Research prototype · status report · November 2026</div>
+  <div class="kicker">Research prototype · status report · updated 1 December 2026</div>
   <h1>Learning to Coach Truck Backing: an AI coach for the 90° alley dock in American Truck Simulator</h1>
   <div class="byline">CDL Training project · XLab Research</div>
   <div class="links">
@@ -82,9 +82,11 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
   <i>Learning to Coach</i> (L2C; Wang et al., CoRL 2026), which taught people to race drones, to this task. A learner drives in
   American Truck Simulator (ATS); a reinforcement-learning expert's steering is blended into theirs with weight λ, and a learned
   coach lowers λ as their skill rises. Expert and coach are trained in our own vectorised simulator, calibrated to ATS to within
-  3 cm, then run in the game through native SDK plugins. So far the expert docks in ATS without pull-ups and in 99% of randomised
-  sim attempts, the full coached loop runs in the game with keyboard steering, and in simulation the coach adapts λ to skill, beats a
-  tuned fading schedule by 0.036 skill, and ties a minimal-intervention baseline. No human study has been run yet.
+  3 cm, then run in the game through native SDK plugins. The expert docks in ATS without pull-ups, and the full coached loop runs in the
+  game with keyboard steering. Since November the system no longer needs a fixed start: it reads the slot, the obstacles and the roads
+  from the game's own map files, plans a route from wherever the truck is, and an expert that handles any slot shape backs in
+  (97% of random layouts in simulation). In simulation the coach adapts λ to skill, beats no coaching and a tuned fading schedule, and
+  ties a tuned minimal-intervention baseline. No human study has been run yet.
 </section>
 
 <h2><span class="n">1</span>System</h2>
@@ -245,7 +247,61 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
   estimate, so these numbers are an upper bound.</figcaption>
 </figure>
 
-<h2><span class="n">4</span>Assumptions</h2>
+<h2><span class="n">4</span>Since November: any spot on the map</h2>
+<p>
+  The first version needed the truck at a fixed start pose next to a virtual box. In ATS that broke: the autopilot's drive back to the
+  start looped when the truck began 140° off heading. We replaced the fixed start with a pipeline that works from wherever the truck is.
+</p>
+<ol>
+  <li><b>Map pickup.</b> A pure-Python reader of the installed game files (no game files are copied) finds the parking and dock slots, the
+  static obstacles with their kinds (buildings, fences, trailers, poles, props; cones and kerbs count as soft markers that cost
+  penalty points) and the drivable roads and lots around the truck. All 656 USA map sectors decode.</li>
+  <li><b>Route.</b> A hybrid-A* planner over position, heading and hitch angle drives the rig to a set-up pose in front of the slot. On
+  roads it follows a corridor found on the drivable area, checked against the trailer's swept path, and plans in detail only for the
+  last metres into the lot. From random yard starts with no obstacles, route + expert docks 99.2% of the time (12.5% for the expert alone).</li>
+  <li><b>Expert for any slot.</b> Expert v3.1 adds seven layout features (slot size, room beside and in front of the slot, clearance)
+  and was trained by DAgger on randomised layouts: 3.3–7.6 m wide, 15–30 m deep, 90° or angled, on the driver or blind side, with or
+  without parked trailers beside it. It docks 97.2% of 4096 held-out layouts (the November expert: 46%), keeps 99.8% on the original
+  layout and docks 99.6% at the Factory Frenzy academy slot it had never seen.</li>
+  <li><b>One command.</b> <code>deploy.auto --roam</code> keeps a live map centred on the truck, colours every slot by whether the expert
+  can do it, and suggests the nearest one. Locking a slot plans the route and starts the expert or the coach.</li>
+</ol>
+
+<figure class="wide">
+  <div class="plate"><img src="assets/roam_route_from_road.png" alt="Live map: the truck on a road, a planned route along the road into a lot, and the target slot highlighted"></div>
+  <figcaption><b>Figure 6.</b> Roaming mode near a Council Bluffs food factory, read from the game's map files: slot 1 is the suggested
+  target, buildings and fences are obstacles, and the light-blue area is the drivable region (roads plus the lot). From the main road
+  the planned route is 370 m; in our fake game the truck followed it and the expert docked with 0 encroachments.</figcaption>
+</figure>
+
+<figure class="wide">
+  <div class="plate"><img src="assets/obstacles_eval.png" alt="Twelve yards with random obstacles showing routes to the set-up pose and outcomes"></div>
+  <figcaption><b>Figure 7.</b> Docking from anywhere among random obstacles (0–6 parked trailers, containers, dumpsters or poles per yard).
+  With a library of alternative set-up poses and a guard that pulls forward before a contact, 0 of 192 runs touch an obstacle and
+  86.8% of routed runs dock. Exhaustive search shows 19 of the failed layouts cannot be docked by our methods (something blocks the slot
+  mouth). An expert given 16 clearance rays (v4) did not learn to avoid obstacles: the steering-only teacher it imitated changed too few
+  decisions. Avoidance mostly needs a different set-up pose or a pull-up, so the next teacher must choose those too.</figcaption>
+</figure>
+
+<h3>Coach v4: an honest tie with the best baseline</h3>
+<p>
+  We rebuilt the coach's evaluation: a population of simulated learners with per-learner noise, bias, lag and learning rates, six learner
+  families held out from training, baselines tuned on separate seeds, and paired 95% confidence intervals on the post-test minus
+  pre-test improvement. Coach v4 outputs the tolerance and gain of a minimal-intervention law instead of λ directly, and estimates
+  skill with a recursive belief instead of seeing it. It beats no coaching (+0.031 retained skill), a tuned fading schedule (+0.027),
+  always-expert (+0.74) and coach v3 (+0.016), and is never significantly worse than the best baseline on any held-out family. It ties
+  tuned MIA. The reason is that the simulated task saturates: 46% of learners reach full skill with no coaching. We then rebuilt the
+  session on the real task (start anywhere, route, varied slots with obstacles) instead of tuning the learner model to favour the coach.
+  Coach v5, trained there, gives the same verdict: +0.033 over no coaching, +0.040 over fading, a tie with MIA (+0.002 ± 0.004), with
+  52% of simulated learners still reaching full skill unassisted. Separating the two needs a learner model fitted to people.
+</p>
+<figure class="wide">
+  <div class="plate"><img src="assets/coach_v4_paired.png" alt="Paired differences: v4 minus MIA and v4 minus fading-MIA overlap zero; v4 minus RBF is clearly positive"></div>
+  <figcaption><b>Figure 8.</b> Coach v4 (with skill belief) minus each baseline, retained skill gain, 4096 simulated learners per scheme,
+  95% CI. Simulated learners only.</figcaption>
+</figure>
+
+<h2><span class="n">5</span>Assumptions</h2>
 <div class="tbl"><table>
   <thead><tr><th>Assumption</th><th>Why we made it</th><th>How to check</th></tr></thead>
   <tbody>
@@ -258,32 +314,35 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule);
     <tr><td>Simulated drivers stop in time and ease forward after overshooting the box</td><td>Without it 28% of attempts deadlock regardless of steering</td><td>Pilot logs: how often real novices overshoot and recover</td></tr>
     <tr><td>Keyboard instead of a wheel; virtual dock</td><td>Mac-only setup for now</td><td>Windows rig with wheel and a painted bay or custom map</td></tr>
     <tr><td>Trailer overhangs and widths from spec, not measured</td><td>Telemetry has no body extents</td><td>Measure in game; affects encroachment only</td></tr>
+    <tr><td>Obstacles = the game's map objects (no sensing)</td><td>ATS telemetry has no camera, lidar or object list</td><td>Compare map pickup with the screen in a live roaming session</td></tr>
+    <tr><td>Depot slot size assumed 18 × 3.7 m</td><td>The map stores only a spot's position and heading</td><td>Check against painted lines in game</td></tr>
+    <tr><td>Fake game behaves like ATS for routing</td><td>Same protocols; lofisim plant; measured steering-rate behaviour</td><td>Route + handoff runs in ATS</td></tr>
   </tbody>
 </table></div>
 
-<h2><span class="n">5</span>Status and what is left</h2>
+<h2><span class="n">6</span>Status and what is left</h2>
+<p>The full, current list is kept in <a href="https://github.com/DhruvBhargava007/CDL_training/blob/main/STATUS.md"><code>STATUS.md</code></a>.</p>
 <div class="tbl"><table>
   <thead><tr><th>Item</th><th>Status</th></tr></thead>
   <tbody>
-    <tr><td>Telemetry and input plugins, safety watchdogs, telemetry hub</td><td class="status s-ok">done</td></tr>
-    <tr><td>Simulator, scenario compiler, calibration (2 rigs)</td><td class="status s-ok">done</td></tr>
-    <tr><td>Expert docks in ATS; drive-back resets; live map</td><td class="status s-ok">done</td></tr>
-    <tr><td>Coached mode in ATS: arrow-key steering, ↑/↓ direction, fading help</td><td class="status s-ok">done</td></tr>
-    <tr><td>Coach adapts λ to skill (sim); beats tuned fading schedule</td><td class="status s-ok">done</td></tr>
-    <tr><td>Real painted bay capture, one-person pilot runner, learner fit from logs</td><td class="status s-ok">built, untried in game</td></tr>
-    <tr><td>Expert v2 at ≥ 95% sim success on every training rig (gear bug found and fixed)</td><td class="status s-ok">done</td></tr>
-    <tr><td>Coach v3 sees the learner's steering; deployable file wired into the ATS loop</td><td class="status s-ok">done, ties MIA</td></tr>
-    <tr><td>Test expert v2 and coach v3 in ATS</td><td class="status s-todo">next ATS session</td></tr>
-    <tr><td>Find the cause of the coached-run drive-back jackknife</td><td class="status s-todo">next ATS session</td></tr>
-    <tr><td>One-person pilot (pre → 15 coached → post), fit learner model, retrain coach</td><td class="status s-todo">needs a session</td></tr>
-    <tr><td>Skill belief from pilot data for deployment</td><td class="status s-todo">needs pilot data</td></tr>
-    <tr><td>Windows rig with wheel and force feedback; custom alley-dock map</td><td class="status s-todo">needs hardware</td></tr>
-    <tr><td>Three-arm study (L2C, RBF, MIA), 5–10 novices per arm</td><td class="status s-todo">needs participants</td></tr>
+    <tr><td>Plugins, watchdogs, hub, live map, human-vs-machine inputs window</td><td class="status s-ok">done</td></tr>
+    <tr><td>Simulator, calibration (2 rigs), fake game for offline development</td><td class="status s-ok">done</td></tr>
+    <tr><td>Dock from anywhere: route planner, road routes, no fixed start</td><td class="status s-ok">done (sim + fake game)</td></tr>
+    <tr><td>Automatic map pickup: slots, obstacles, roads from the game files; roaming mode</td><td class="status s-ok">done (fake game)</td></tr>
+    <tr><td>Expert v3.1 for any slot shape (97.2% held-out layouts)</td><td class="status s-ok">done (sim + fake game)</td></tr>
+    <tr><td>Obstacles: 0 contacts; 86.8% success when routed</td><td class="status s-todo">below the 95% target</td></tr>
+    <tr><td>Obstacle-sensing expert v4 (clearance rays): no better than v3.1; needs a stronger teacher</td><td class="status s-todo">negative result</td></tr>
+    <tr><td>Precise handoff from the route to the expert (≈1° achieved)</td><td class="status s-ok">built (fake game)</td></tr>
+    <tr><td>Council Bluffs warehouse: lot too tight even with a precise handoff</td><td class="status s-todo">refuse for now</td></tr>
+    <tr><td>Coach v4/v5 with skill belief: beats fading and no coaching, ties tuned MIA, also on the real task</td><td class="status s-ok">done (sim)</td></tr>
+    <tr><td>Live ATS session: roaming, route, expert v3.1, coached run</td><td class="status s-todo">next ATS session</td></tr>
+    <tr><td>Pilot study (Phase A fit, Phase B arms), protocol written</td><td class="status s-todo">needs participants</td></tr>
+    <tr><td>Windows rig with wheel and force feedback</td><td class="status s-todo">needs hardware</td></tr>
     <tr><td>Research-use licence from SCS Software</td><td class="status s-todo">pending</td></tr>
   </tbody>
 </table></div>
 
-<h2><span class="n">6</span>References</h2>
+<h2><span class="n">7</span>References</h2>
 <ol class="refs">
   <li>Wang et al. <i>AI Coaching for Accelerating Human Skill Development with Reinforcement Learning.</i> CoRL 2026. arXiv 2606.25337.</li>
   <li>Salmoni, Schmidt &amp; Walter. <i>Knowledge of results and motor learning: a review and critical reappraisal.</i> Psychological Bulletin, 1984.</li>

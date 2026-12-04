@@ -157,7 +157,44 @@ class Coach(_Loaded):
     def needs_human(self) -> bool:
         return "human_steer" in self.keys
 
+    def __init__(self, path):
+        super().__init__(path)
+        self.runtime = CoachV4Runtime(self.module, self.spec) if self.spec.get("stateful") else None
+
+    def reset(self):
+        """Start a new coaching block (v4: belief prior and history features; no-op for older coaches)."""
+        if self.runtime is not None:
+            self.runtime.reset()
+
+    def set_block(self, attempts=None, seconds=None, prior=None):
+        """v4: block length (attempts / seconds, for the progress feature) and belief prior (mu, sd) for the next
+        block; no-op for older coaches."""
+        if self.runtime is not None:
+            t = self.runtime.tracker
+            if attempts:
+                t.block_attempts = int(attempts)
+            if seconds:
+                t.block_s = float(seconds)
+            self.runtime.prior = prior
+
+    def belief(self):
+        """v4: {"mean", "std"} of the current skill belief; None for older coaches."""
+        if self.runtime is None:
+            return None
+        m, s = self.runtime.tracker.belief.mean_std()
+        return {"mean": float(m[0]), "std": float(s[0])}
+
     def __call__(self, obs: dict, theta: float, human: float | None = None) -> float:
+        if self.runtime is not None:
+            if human is None:
+                raise KeyError("this coach needs the learner's steering (human_steer)")
+            ek = self.spec.get("expert_keys") or list(EXPERT_KEYS)  # expert_v3: + lofisim.multi.LAYOUT_OBS
+            missing = [k for k in dict.fromkeys([*EXPERT_KEYS, *ek]) if k not in obs]
+            if missing:
+                raise KeyError(f"missing obs keys {missing}")
+            x = torch.tensor([[float(obs[k]) for k in EXPERT_KEYS]], dtype=torch.float32)
+            xe = x if list(ek) == list(EXPERT_KEYS) else torch.tensor([[float(obs[k]) for k in ek]])
+            return self.runtime(x, obs, theta, human, xe)
         extra = {"theta": theta}
         if self.needs_human:
             if human is None:
@@ -198,6 +235,7 @@ def main(argv=None):
     ap.add_argument("--out", required=True, help="directory")
     ap.add_argument("--coach-name", default="coach", help="file stem of the coach export (e.g. coach_v2)")
     ap.add_argument("--expert-ts", help="expert .ts baked into a coach trained with --expert-obs")
+    ap.add_argument("--belief", help="coach v4: belief parameter JSON baked into the file (deploy.belief)")
     a = ap.parse_args(argv)
     from pathlib import Path
     out = Path(a.out)
@@ -210,10 +248,117 @@ def main(argv=None):
         print("expert.ts", f"{_latency(e, probe):.3f} ms/call")
     if a.coach:
         path = out / f"{a.coach_name}.ts"
-        export(a.coach, path, "coach", a.expert_ts)
+        meta = torch.load(a.coach, map_location="cpu", weights_only=True).get("meta", {})
+        if meta.get("version") == 4:
+            export_v4(a.coach, path, a.expert_ts or meta["expert"], a.belief or meta["belief"])
+        else:
+            export(a.coach, path, "coach", a.expert_ts)
         c = Coach(path)
+        probe = {**probe, **{k: 0.1 for k in c.spec.get("expert_keys", [])}}
         args = (probe, 0.5, 0.0) if c.needs_human else (probe, 0.5)
         print(path.name, f"{_latency(c, *args):.3f} ms/call")
+
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Coach v4 (rl/coach/train_v4.py). The external call contract is the v3 one: keys EXPERT_KEYS + theta + human_steer,
+# called as Coach(obs, theta, human), so deploy/coach.py loads it unchanged. Internally the file is STATEFUL: the
+# Coach object runs rl.coach.features.CoachTracker on the stream of (obs, expert command, human command) and feeds
+# the 41-feature actor input [EXPERT_KEYS, FEATURE_KEYS]. `theta` is used as the belief prior mean (deploy's
+# --theta-estimate) at the first call and after reset(); the belief then updates from the passes it detects in the
+# obs. Call reset() at the start of a coaching block (a new Coach object does the same). Optional obs keys
+# "phase_route", "box_width", "box_depth" feed the route-phase and slot-geometry features (defaults 0, 3.7, 18).
+# Assumes one call per 0.1 s control tick (deploy.dock.CONTROL_DT). spec.json holds the belief parameters
+# ("belief"), so a refit from pilot data is a re-export with --belief.
+# ---------------------------------------------------------------------------------------------------------------
+class _CoachV4(nn.Module):
+    def __init__(self, expert, mean, var, clip: float, actor, mode: str = "mia_param"):
+        super().__init__()
+        self.expert = expert
+        self.register_buffer("mean", mean.clone())
+        self.register_buffer("std", (var + 1e-6).sqrt())
+        self.clip = clip
+        self.actor = actor
+        self.mode = mode
+        self.i_e = len(EXPERT_KEYS) + 2  # FEATURE_KEYS expert_cmd, human_cmd
+        self.i_h = len(EXPERT_KEYS) + 3
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """x (B, 41) = [EXPERT_KEYS, FEATURE_KEYS] -> lam (B,) (rl.coach.env_v4.decode_lam)."""
+        z = ((x - self.mean) / self.std).clamp(-self.clip, self.clip)
+        a = self.actor(z)
+        if self.mode == "lam":
+            return (0.5 + 0.5 * a[:, 0]).clamp(0.0, 1.0)
+        tol = 0.02 + 0.6 * torch.sigmoid(a[:, 0])
+        gain = 2.0 * torch.sigmoid(a[:, 1])
+        gap = (x[:, self.i_h] - x[:, self.i_e]).abs()
+        mia = torch.where(gap > tol, 1.0 - tol / gap.clamp(min=1e-6), torch.zeros_like(gap))
+        return (gain * mia).clamp(0.0, 1.0)
+
+    @torch.jit.export
+    def expert_cmd(self, obs: torch.Tensor) -> torch.Tensor:
+        return self.expert(obs).reshape(-1)
+
+
+def export_v4(ckpt, out, expert_ts, belief_json):
+    from rl.coach.env_v4 import load_v4
+    from rl.coach.features import FEATURE_KEYS
+    ac, meta = load_v4(ckpt, "cpu")
+    k = ac.actor_dim
+    if k != len(EXPERT_KEYS) + len(FEATURE_KEYS):
+        raise ValueError(f"actor dim {k} != {len(EXPERT_KEYS)} + {len(FEATURE_KEYS)}")
+    with open(belief_json) as f:
+        belief = json.load(f)
+    extra = {"spec.json": ""}
+    exp_mod = torch.jit.load(str(expert_ts), map_location="cpu", _extra_files=extra)
+    expert_keys = json.loads(extra["spec.json"] or "{}").get("keys") or list(EXPERT_KEYS)
+    m = _CoachV4(exp_mod, ac.norm.mean[:k], ac.norm.var[:k],
+                 ac.norm.clip, ac.actor, meta.get("action", "lam")).eval()
+    ts = torch.jit.script(m)
+    spec = {"kind": "coach", "version": 4, "stateful": True, "keys": list(EXPERT_KEYS) + ["theta", "human_steer"],
+            "feature_keys": list(FEATURE_KEYS), "belief": belief, "belief_file": str(belief_json),
+            "expert_keys": list(expert_keys),
+            "block_s": meta.get("block_s", 2400.0), "block_attempts": meta.get("block_attempts", 15),
+            "source": str(ckpt), "meta": {**meta, "expert_feature": str(expert_ts)}}
+    torch.jit.save(ts, out, _extra_files={"spec.json": json.dumps(spec)})
+    return spec
+
+
+class CoachV4Runtime:
+    """Stateful wrapper used by Coach for v4 files (B = 1, CPU)."""
+
+    def __init__(self, module, spec):
+        from rl.coach.features import CoachTracker
+        self.module, self.spec = module, spec
+        self.tracker = CoachTracker(1, spec["belief"], "cpu", spec.get("block_s", 2400.0),
+                                    spec.get("block_attempts", 15))
+        self.started = False
+        self.last_features = None
+        self.prior = None  # (mu, sd) overriding theta / the default prior sd at the block start
+
+    def reset(self):
+        self.started = False
+        self.tracker.prev = None
+
+    def __call__(self, x_base: torch.Tensor, obs: dict, theta: float, human: float, x_expert=None) -> float:
+        t = self.tracker
+        if not self.started:
+            one = torch.ones(1, dtype=torch.bool)
+            if self.prior is None:
+                t.reset_session(one, float(theta))
+            else:
+                t.reset_session(one, float(self.prior[0]))
+                t.belief.reset(one, float(self.prior[0]), float(self.prior[1]))
+            self.started = True
+        t.box = (float(obs.get("box_width", 3.7)), float(obs.get("box_depth", 18.0)))  # deploy.coach.context_keys
+        t.phase = torch.tensor([float(obs.get("phase_route", 0.0))])
+        with torch.no_grad():
+            e = self.module.expert_cmd(x_base if x_expert is None else x_expert)
+            f = t.step(x_base, e, torch.tensor([float(human)]))
+            lam = self.module(torch.cat([x_base, f], -1))
+        t.record_lam(lam)
+        self.last_features = f[0]
+        return float(lam[0])
 
 
 if __name__ == "__main__":

@@ -31,10 +31,12 @@ import time
 from collections import deque
 from dataclasses import dataclass, field, replace
 
+from ats_bridge import ports
 from ats_bridge.geometry import local_to_world, rig_params, wrap
 from ats_bridge.recorder import attempt_meta, flatten, write
 
-from .input_client import PORT, InputClient, InputError
+from .input_client import InputClient, InputError
+from .share import Publisher
 
 
 class Abort(RuntimeError):
@@ -164,7 +166,8 @@ class DriverConfig:
     reverse_swap: bool = False
     invert: bool = False  # flip the steering sign sent to the game (if test 2 of deploy/README.md says so)
     # Measured in ATS 1.62 (2026-11-25): the semantical `steering` mix is a RATE command like keyboard steering.
-    # |u| sets how fast effective steering moves (about 0.47/s at |u| = 1), 0 holds, and +u steers RIGHT.
+    # |u| sets how fast effective steering moves (about 0.625/s at |u| = 1, data/calibration/vnl56_dry53f_fit.json
+    # steer_rate_p99 / max_steer), 0 holds, and +u steers RIGHT.
     # "rate" closes the loop on truck.effective.steering so callers still pass a target position.
     # Real automatic (measured 2026-11-25): geardrive/gearreverse do nothing; the selector moves one step per
     # gearup / geardown press (keyboard Shift / Ctrl), so R <- N -> D. "direct" uses geardrive/gearreverse.
@@ -204,6 +207,7 @@ class Driver:
         self.recording = False
         self.hooks = []  # f(row) for every telemetry row, after the command columns are added
         self.guards = []  # f(state) every tick unless suspended (emergency stop, resets); raise Abort to stop
+        self.feed = Publisher(clock=clock)  # display-only UDP feed for deploy.inputs_view; best effort
 
     # -- session
     def __enter__(self):
@@ -367,6 +371,8 @@ class Driver:
             steer = 0.0
         self.cmd = {"cmd.steer": steer, "cmd.aforward": fwd, "cmd.abackward": back, "cmd.motion": motion,
                     "cmd.target": target * motion, **(extra or {})}
+        if self.feed is not None:
+            self.feed.send(self.cmd, getattr(st, "steer_eff", None))
         if self.armed:
             self.inputs.live(human=self.steer_command(steer, st), aforward=fwd, abackward=back)
             if button and self.press(button):
@@ -431,13 +437,13 @@ class Driver:
             st = self.tick(steer, 0)
         return st
 
-    def stop(self, park=True, timeout=20.0, steer=None):
-        """Brake to a standstill (steering held), then set the parking brake."""
+    def stop(self, park=True, timeout=20.0, steer=None, extra=None):
+        """Brake to a standstill (steering held), then set the parking brake. extra: log columns, as in tick()."""
         steer = self.cmd["cmd.steer"] if steer is None else steer
         end = self.clock() + timeout
         t_still = None
         while True:
-            st = self.tick(steer, 0)
+            st = self.tick(steer, 0, extra=extra)
             now = self.clock()
             t_still = (t_still or now) if abs(st.v) < self.cfg.still else None
             if t_still is not None and now - t_still >= self.cfg.still_hold:
@@ -641,9 +647,8 @@ class QuickSlot:
 
 # ---- CLI -------------------------------------------------------------------
 def connect(port=None, messages=None):
-    import os
     tel = Telemetry(messages).start()
-    inputs = InputClient(port=port or int(os.environ.get("CDL_INPUT_PORT", PORT)))
+    inputs = InputClient(port=port or ports.input_port())
     if not tel.wait(0, 5.0):
         inputs.close()
         raise Abort("no telemetry frames within 5 s (ATS running, in a truck, telemetry plugin installed?)")
@@ -658,10 +663,9 @@ def summary_line(st):
 
 
 def status(port=None):
-    import os
     out = {}
     try:
-        with InputClient(port=port or int(os.environ.get("CDL_INPUT_PORT", PORT))) as c:
+        with InputClient(port=port or ports.input_port()) as c:
             out["plugin"] = c.status()
     except OSError as e:
         out["plugin"] = f"unreachable: {e}"
@@ -751,8 +755,7 @@ def run_cli(a, show=print):
         if world:
             emergency_stop(world.inputs, world.tel, cfg, show, driver=world.driver)
             return 0
-        import os
-        with InputClient(port=int(os.environ.get("CDL_INPUT_PORT", PORT))) as inputs:
+        with InputClient(port=ports.input_port()) as inputs:
             tel = Telemetry().start()
             emergency_stop(inputs, tel if tel.wait(0, 1.5) else None, cfg, show)
         return 0

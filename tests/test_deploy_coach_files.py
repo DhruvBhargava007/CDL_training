@@ -69,3 +69,36 @@ def test_shipped_coach_files_still_load():
         probe = {k: 0.1 for k in EXPERT_KEYS}
         lam = c(probe, 0.5, 0.0) if c.needs_human else c(probe, 0.5)
         assert 0 <= lam <= 1 and c.needs_human == (name == "coach_v3.ts")
+
+
+def test_v4_block_prior_context_keys_and_belief_summary(tmp_path):
+    """coach v4 (stateful): begin_block sets the prior and block length; the run writes the final belief."""
+    import json
+    p = ROOT / "data/models/deploy/coach_v4.ts"
+    if not p.exists():
+        pytest.skip("coach_v4.ts not exported")
+    assert coach.parse_prior("0.6,0.1") == (0.6, 0.1)
+    (tmp_path / "pre.json").write_text(json.dumps({"belief": {"mean": 0.7, "std": 0.12}}))
+    assert coach.parse_prior(str(tmp_path / "pre.json")) == (0.7, 0.12)
+    src = coach.lam_source(SimpleNamespace(coach=str(p), theta_estimate=0.3, lam=0.5, belief_prior="0.8,0.05"))
+    assert src.stateful
+    src.begin_block(5)
+    from rl.export import EXPERT_KEYS
+    probe = {k: 0.1 for k in EXPERT_KEYS}
+    ctx = SimpleNamespace(spec={"box": {"width": 4.2, "depth": 16.0}})
+    lam = src({**probe, **coach.context_keys(ctx, True)}, 0.3, 0.0, 1, 5)
+    assert 0 <= lam <= 1
+    assert src.coach.runtime.tracker.block_attempts == 5
+    b = src.belief()
+    assert b["mean"] == pytest.approx(0.8, abs=0.02) and b["std"] < 0.06
+    f = src.coach.runtime.last_features
+    from rl.coach.features import FEATURE_KEYS
+    assert f[FEATURE_KEYS.index("phase_route")] == 1.0
+    assert f[FEATURE_KEYS.index("box_width_rel")] == pytest.approx(4.2 / 3.7 - 1, abs=1e-5)
+    # end to end (fake ATS): passive tracking in an unassisted run writes the belief to summary.json
+    out = tmp_path / "out"
+    args = ["--scenario", str(BASE), "--sim", "--yard-confirmed", "--out", str(out), "--theta", "0.5",
+            "--lam", "0", "--track-belief", str(p), "--attempts", "1"]
+    assert coach.main(args, show=lambda *_: None) == 0
+    (d,) = out.glob("coach_*")
+    assert set(json.loads((d / "summary.json").read_text())["belief"]) == {"mean", "std"}

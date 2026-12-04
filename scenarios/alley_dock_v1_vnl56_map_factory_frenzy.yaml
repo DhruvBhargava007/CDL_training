@@ -1,0 +1,1132 @@
+# Map-derived scenario from alley_dock_v1_vnl56 by ats_map.scenario (slot 0: academy_parking, scene parking_trigger_truck_trailer_large.sbd marker aca_0f007). Geometry comes from the game files: regenerate rather than edit.
+name: alley_dock_v1_vnl56_map_factory_frenzy
+version: 3
+status: map
+world_origin:
+  x: 1765.3170956370711
+  z: 2300.7989176390124
+  yaw: 1.570796461153735
+rig:
+  tractor:
+    L1: 5.633
+    hitch_offset: 0.272
+    front_overhang: 1.4
+    rear_overhang: 1.0
+    width: 2.6
+  trailer:
+    L2: 11.065
+    front_overhang: 0.9
+    rear_overhang: 3.05
+    width: 2.6
+  max_steer: 0.698
+  calibrated: true
+yard:
+  polygon:
+  - - -50.0
+    - -30.999
+  - - 25.0
+    - -30.999
+  - - 25.0
+    - 40.0
+  - - -50.0
+    - 40.0
+box:
+  opening_center:
+  - 0
+  - 0
+  into_yaw: 0.0
+  width: 7.505
+  depth: 28.999
+cones:
+  radius: 0.2
+  positions:
+  - - -3.7525
+    - 0.0
+  - - 3.7525
+    - 0.0
+  - - -3.7525
+    - -9.6663
+  - - 3.7525
+    - -9.6663
+  - - -3.7525
+    - -19.3327
+  - - 3.7525
+    - -19.3327
+  - - -3.7525
+    - -28.999
+  - - 3.7525
+    - -28.999
+start:
+  tractor_rear_axle:
+  - -32.0
+  - 21.0
+  tractor_yaw: 1.5707963267948966
+  hitch: 0.0
+checkpoints:
+  C0:
+    type: start
+  C1:
+    type: trailer_swing
+    min_yaw_change: 0.7853981633974483
+  C2:
+    type: trailer_rear_in_box
+    min_depth: 0.5
+  C3:
+    type: final_stop
+    min_depth: 27.499
+    max_lateral: 0.25
+    max_heading: 0.0873
+    max_speed: 0.05
+    hold_s: 1.0
+failure:
+  max_hitch: 1.0471975511965976
+  time_limit_s: 300.0
+penalties:
+  pullup: 1
+  encroachment: 1
+  jackknife: 1
+  final_lateral_per_m: 2.0
+  final_heading_per_rad: 5.0
+rescue:
+  max_pullups_per_segment: 4
+  max_segment_s: 180.0
+  hard_hitch: 1.3962634015954636
+hard_stop:
+  yard_margin: 5.0
+obstacles_world:
+- type: circle
+  center:
+  - 1751.391
+  - 2307.297
+  radius: 0.17
+- type: circle
+  center:
+  - 1751.723
+  - 2294.176
+  radius: 0.17
+- type: circle
+  center:
+  - 1749.023
+  - 2307.297
+  radius: 0.17
+- type: circle
+  center:
+  - 1749.355
+  - 2294.176
+  radius: 0.17
+- type: circle
+  center:
+  - 1753.758
+  - 2307.297
+  radius: 0.17
+- type: circle
+  center:
+  - 1754.09
+  - 2294.176
+  radius: 0.17
+- type: circle
+  center:
+  - 1746.988
+  - 2294.176
+  radius: 0.17
+- type: circle
+  center:
+  - 1746.656
+  - 2307.297
+  radius: 0.17
+- type: circle
+  center:
+  - 1756.355
+  - 2307.297
+  radius: 0.17
+- type: circle
+  center:
+  - 1756.688
+  - 2294.176
+  radius: 0.17
+- type: circle
+  center:
+  - 1744.625
+  - 2294.176
+  radius: 0.17
+- type: circle
+  center:
+  - 1744.293
+  - 2307.297
+  radius: 0.17
+- type: circle
+  center:
+  - 1758.723
+  - 2307.297
+  radius: 0.17
+- type: circle
+  center:
+  - 1759.055
+  - 2294.176
+  radius: 0.17
+- type: circle
+  center:
+  - 1742.219
+  - 2294.129
+  radius: 0.17
+- type: circle
+  center:
+  - 1742.023
+  - 2307.25
+  radius: 0.17
+- type: circle
+  center:
+  - 1761.09
+  - 2307.297
+  radius: 0.17
+- type: circle
+  center:
+  - 1761.422
+  - 2294.176
+  radius: 0.17
+- type: circle
+  center:
+  - 1739.852
+  - 2294.129
+  radius: 0.17
+- type: circle
+  center:
+  - 1739.656
+  - 2307.25
+  radius: 0.17
+- type: circle
+  center:
+  - 1763.809
+  - 2294.23
+  radius: 0.17
+- type: circle
+  center:
+  - 1737.484
+  - 2294.129
+  radius: 0.17
+- type: circle
+  center:
+  - 1737.289
+  - 2307.25
+  radius: 0.17
+- type: circle
+  center:
+  - 1765.883
+  - 2307.605
+  radius: 0.17
+- type: circle
+  center:
+  - 1766.172
+  - 2294.23
+  radius: 0.17
+- type: circle
+  center:
+  - 1735.121
+  - 2294.129
+  radius: 0.17
+- type: circle
+  center:
+  - 1734.926
+  - 2307.25
+  radius: 0.17
+- type: rect
+  center:
+  - 1733.273
+  - 2300.546
+  yaw: 1.56359
+  half_length: 0.865
+  half_width: 1.488
+- type: rect
+  center:
+  - 1733.249
+  - 2304.089
+  yaw: 1.56359
+  half_length: 0.865
+  half_width: 1.488
+- type: rect
+  center:
+  - 1733.3
+  - 2297.061
+  yaw: 1.56359
+  half_length: 0.865
+  half_width: 1.488
+- type: rect
+  center:
+  - 1751.141
+  - 2282.107
+  yaw: 1.56779
+  half_length: 2.165
+  half_width: 0.323
+- type: circle
+  center:
+  - 1768.539
+  - 2294.23
+  radius: 0.17
+- type: rect
+  center:
+  - 1746.811
+  - 2282.094
+  yaw: 1.56779
+  half_length: 2.165
+  half_width: 0.323
+- type: rect
+  center:
+  - 1755.471
+  - 2282.12
+  yaw: 1.56779
+  half_length: 2.165
+  half_width: 0.323
+- type: rect
+  center:
+  - 1742.481
+  - 2282.081
+  yaw: 1.56779
+  half_length: 2.165
+  half_width: 0.323
+- type: circle
+  center:
+  - 1770.027
+  - 2308.316
+  radius: 0.17
+- type: rect
+  center:
+  - 1759.801
+  - 2282.133
+  yaw: 1.56779
+  half_length: 2.165
+  half_width: 0.323
+- type: circle
+  center:
+  - 1770.906
+  - 2294.23
+  radius: 0.17
+- type: rect
+  center:
+  - 1764.131
+  - 2282.146
+  yaw: 1.56779
+  half_length: 2.165
+  half_width: 0.323
+- type: circle
+  center:
+  - 1773.273
+  - 2294.23
+  radius: 0.17
+- type: circle
+  center:
+  - 1774.23
+  - 2309.383
+  radius: 0.17
+- type: rect
+  center:
+  - 1768.461
+  - 2282.159
+  yaw: 1.56779
+  half_length: 2.165
+  half_width: 0.323
+- type: circle
+  center:
+  - 1775.871
+  - 2294.23
+  radius: 0.17
+- type: circle
+  center:
+  - 1778.238
+  - 2294.23
+  radius: 0.17
+- type: rect
+  center:
+  - 1772.79
+  - 2282.172
+  yaw: 1.56779
+  half_length: 2.165
+  half_width: 0.323
+- type: circle
+  center:
+  - 1777.902
+  - 2310.746
+  radius: 0.17
+- type: circle
+  center:
+  - 1780.605
+  - 2294.23
+  radius: 0.17
+- type: rect
+  center:
+  - 1749.896
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.004
+  half_width: 0.262
+- type: rect
+  center:
+  - 1753.905
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.004
+  half_width: 0.262
+- type: rect
+  center:
+  - 1745.887
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.004
+  half_width: 0.262
+- type: rect
+  center:
+  - 1757.914
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.004
+  half_width: 0.262
+- type: rect
+  center:
+  - 1777.12
+  - 2282.185
+  yaw: 1.56779
+  half_length: 2.165
+  half_width: 0.323
+- type: rect
+  center:
+  - 1741.878
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.004
+  half_width: 0.262
+- type: circle
+  center:
+  - 1782.988
+  - 2294.316
+  radius: 0.17
+- type: rect
+  center:
+  - 1762.153
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.235
+  half_width: 0.201
+- type: circle
+  center:
+  - 1781.574
+  - 2313.469
+  radius: 0.17
+- type: rect
+  center:
+  - 1737.869
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.004
+  half_width: 0.262
+- type: rect
+  center:
+  - 1780.277
+  - 2284.012
+  yaw: -1.60267
+  half_length: 2.329
+  half_width: 1.034
+- type: rect
+  center:
+  - 1766.623
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.235
+  half_width: 0.201
+- type: circle
+  center:
+  - 1785.355
+  - 2294.316
+  radius: 0.17
+- type: rect
+  center:
+  - 1733.861
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.004
+  half_width: 0.262
+- type: rect
+  center:
+  - 1771.093
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.235
+  half_width: 0.201
+- type: circle
+  center:
+  - 1787.723
+  - 2294.316
+  radius: 0.17
+- type: circle
+  center:
+  - 1785.422
+  - 2315.957
+  radius: 0.17
+- type: rect
+  center:
+  - 1784.932
+  - 2284.16
+  yaw: -1.60267
+  half_length: 2.329
+  half_width: 1.034
+- type: rect
+  center:
+  - 1785.242
+  - 2281.354
+  yaw: 3.1264
+  half_length: 2.314
+  half_width: 1.034
+- type: circle
+  center:
+  - 1790.09
+  - 2294.316
+  radius: 0.17
+- type: rect
+  center:
+  - 1775.562
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.235
+  half_width: 0.201
+- type: rect
+  center:
+  - 1785.849
+  - 2280.566
+  yaw: 3.14095
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1786.837
+  - 2280.57
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1788.133
+  - 2282.22
+  yaw: -1.43535
+  half_length: 1.683
+  half_width: 0.855
+- type: rect
+  center:
+  - 1785.312
+  - 2276.727
+  yaw: 3.1264
+  half_length: 2.314
+  half_width: 1.034
+- type: rect
+  center:
+  - 1789.587
+  - 2284.309
+  yaw: -1.60267
+  half_length: 2.329
+  half_width: 1.034
+- type: rect
+  center:
+  - 1787.826
+  - 2280.57
+  yaw: 3.14095
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1788.933
+  - 2282.387
+  yaw: -1.26685
+  half_length: 1.683
+  half_width: 0.855
+- type: circle
+  center:
+  - 1792.688
+  - 2294.316
+  radius: 0.17
+- type: circle
+  center:
+  - 1789.094
+  - 2318.977
+  radius: 0.17
+- type: rect
+  center:
+  - 1785.852
+  - 2276.504
+  yaw: 3.14095
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1780.032
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.235
+  half_width: 0.201
+- type: rect
+  center:
+  - 1788.814
+  - 2280.574
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1786.84
+  - 2276.508
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: circle
+  center:
+  - 1792.824
+  - 2289.41
+  radius: 0.17
+- type: rect
+  center:
+  - 1789.806
+  - 2280.582
+  yaw: 3.14095
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1789.839
+  - 2280.037
+  yaw: -0.35815
+  half_length: 0.459
+  half_width: 0.584
+- type: rect
+  center:
+  - 1787.828
+  - 2276.508
+  yaw: 3.14095
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1790.794
+  - 2280.586
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1785.383
+  - 2272.099
+  yaw: 3.1264
+  half_length: 2.314
+  half_width: 1.034
+- type: rect
+  center:
+  - 1788.349
+  - 2275.87
+  yaw: 1.5708
+  half_length: 2.999
+  half_width: 6.099
+- type: rect
+  center:
+  - 1785.854
+  - 2272.441
+  yaw: 3.14095
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1788.816
+  - 2276.512
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: circle
+  center:
+  - 1791.285
+  - 2321.82
+  radius: 0.17
+- type: rect
+  center:
+  - 1791.779
+  - 2280.586
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1786.842
+  - 2272.445
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1784.502
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.235
+  half_width: 0.201
+- type: rect
+  center:
+  - 1789.809
+  - 2276.52
+  yaw: 3.14095
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1787.831
+  - 2272.445
+  yaw: 3.14095
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1796.952
+  - 2293.894
+  yaw: 0.0
+  half_length: 0.865
+  half_width: 1.488
+- type: rect
+  center:
+  - 1794.645
+  - 2284.605
+  yaw: 0.0
+  half_length: 0.17
+  half_width: 0.305
+- type: rect
+  center:
+  - 1790.797
+  - 2276.523
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: circle
+  center:
+  - 1790.25
+  - 2275.164
+  radius: 0.304
+- type: rect
+  center:
+  - 1793.012
+  - 2279.649
+  yaw: -3.13243
+  half_length: 2.984
+  half_width: 0.308
+- type: rect
+  center:
+  - 1788.819
+  - 2272.449
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1791.781
+  - 2276.523
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1789.811
+  - 2272.457
+  yaw: 3.14095
+  half_length: 2.031
+  half_width: 1.004
+- type: circle
+  center:
+  - 1792.535
+  - 2325.375
+  radius: 0.17
+- type: rect
+  center:
+  - 1790.799
+  - 2272.461
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1788.972
+  - 2269.621
+  yaw: 1.5708
+  half_length: 2.235
+  half_width: 0.201
+- type: rect
+  center:
+  - 1791.784
+  - 2272.461
+  yaw: -0.00064
+  half_length: 2.031
+  half_width: 1.004
+- type: rect
+  center:
+  - 1792.957
+  - 2273.683
+  yaw: -3.13243
+  half_length: 2.984
+  half_width: 0.308
+- type: circle
+  center:
+  - 1792.863
+  - 2329.055
+  radius: 0.17
+- type: circle
+  center:
+  - 1792.848
+  - 2331.543
+  radius: 0.17
+- type: rect
+  center:
+  - 1803.39
+  - 2293.894
+  yaw: 0.0
+  half_length: 0.865
+  half_width: 1.488
+- type: circle
+  center:
+  - 1792.848
+  - 2333.91
+  radius: 0.17
+- type: circle
+  center:
+  - 1792.848
+  - 2336.277
+  radius: 0.17
+- type: circle
+  center:
+  - 1792.848
+  - 2338.645
+  radius: 0.17
+- type: rect
+  center:
+  - 1808.141
+  - 2300.435
+  yaw: 3.12599
+  half_length: 2.254
+  half_width: 0.323
+- type: rect
+  center:
+  - 1808.07
+  - 2304.942
+  yaw: 3.12599
+  half_length: 2.254
+  half_width: 0.323
+- type: rect
+  center:
+  - 1808.211
+  - 2295.927
+  yaw: 3.12599
+  half_length: 2.254
+  half_width: 0.323
+- type: rect
+  center:
+  - 1805.365
+  - 2280.938
+  yaw: -3.13852
+  half_length: 2.117
+  half_width: 0.165
+- type: rect
+  center:
+  - 1805.584
+  - 2281.237
+  yaw: 3.14073
+  half_length: 2.275
+  half_width: 1.004
+- type: circle
+  center:
+  - 1792.848
+  - 2341.008
+  radius: 0.17
+- type: rect
+  center:
+  - 1808.281
+  - 2291.42
+  yaw: 3.12599
+  half_length: 2.254
+  half_width: 0.323
+- type: rect
+  center:
+  - 1806.572
+  - 2281.241
+  yaw: -0.00086
+  half_length: 2.275
+  half_width: 1.004
+- type: rect
+  center:
+  - 1808.352
+  - 2286.913
+  yaw: 3.12599
+  half_length: 2.254
+  half_width: 0.323
+- type: rect
+  center:
+  - 1805.352
+  - 2276.705
+  yaw: -3.13852
+  half_length: 2.117
+  half_width: 0.165
+- type: circle
+  center:
+  - 1792.848
+  - 2343.375
+  radius: 0.17
+- type: rect
+  center:
+  - 1805.588
+  - 2276.688
+  yaw: 3.14073
+  half_length: 2.275
+  half_width: 1.004
+- type: rect
+  center:
+  - 1807.564
+  - 2281.249
+  yaw: 3.14073
+  half_length: 2.275
+  half_width: 1.004
+- type: rect
+  center:
+  - 1808.422
+  - 2282.406
+  yaw: 3.12599
+  half_length: 2.254
+  half_width: 0.323
+- type: rect
+  center:
+  - 1806.576
+  - 2276.691
+  yaw: -0.00086
+  half_length: 2.275
+  half_width: 1.004
+- type: rect
+  center:
+  - 1808.553
+  - 2281.253
+  yaw: -0.00086
+  half_length: 2.275
+  half_width: 1.004
+- type: rect
+  center:
+  - 1805.339
+  - 2272.472
+  yaw: -3.13852
+  half_length: 2.117
+  half_width: 0.165
+- type: circle
+  center:
+  - 1792.848
+  - 2345.742
+  radius: 0.17
+- type: rect
+  center:
+  - 1807.568
+  - 2276.699
+  yaw: 3.14073
+  half_length: 2.275
+  half_width: 1.004
+- type: rect
+  center:
+  - 1805.592
+  - 2272.138
+  yaw: 3.14073
+  half_length: 2.275
+  half_width: 1.004
+- type: rect
+  center:
+  - 1808.557
+  - 2276.703
+  yaw: -0.00086
+  half_length: 2.275
+  half_width: 1.004
+- type: rect
+  center:
+  - 1806.58
+  - 2272.142
+  yaw: -0.00086
+  half_length: 2.275
+  half_width: 1.004
+- type: rect
+  center:
+  - 1809.906
+  - 2279.48
+  yaw: 0.0
+  half_length: 2.803
+  half_width: 0.306
+- type: rect
+  center:
+  - 1806.897
+  - 2272.093
+  yaw: 0.0
+  half_length: 1.767
+  half_width: 0.99
+- type: circle
+  center:
+  - 1808.25
+  - 2274.453
+  radius: 0.17
+- type: circle
+  center:
+  - 1792.848
+  - 2348.109
+  radius: 0.17
+- type: rect
+  center:
+  - 1807.572
+  - 2272.15
+  yaw: 3.14073
+  half_length: 2.275
+  half_width: 1.004
+- type: circle
+  center:
+  - 1808.328
+  - 2273.309
+  radius: 0.17
+- type: circle
+  center:
+  - 1808.746
+  - 2273.762
+  radius: 0.17
+- type: rect
+  center:
+  - 1808.561
+  - 2272.154
+  yaw: -0.00086
+  half_length: 2.275
+  half_width: 1.004
+- type: circle
+  center:
+  - 1792.848
+  - 2350.473
+  radius: 0.17
+- type: circle
+  center:
+  - 1792.848
+  - 2352.84
+  radius: 0.17
+- type: circle
+  center:
+  - 1792.848
+  - 2355.207
+  radius: 0.17
+- type: circle
+  center:
+  - 1808.848
+  - 2347.414
+  radius: 0.17
+- type: circle
+  center:
+  - 1807.98
+  - 2349.41
+  radius: 0.17
+- type: circle
+  center:
+  - 1807.461
+  - 2352.84
+  radius: 0.17
+map_source:
+  base: alley_dock_v1_vnl56
+  base_version: 3
+  generated_at: '20261130_135532'
+  game_version: 1.62.2.2
+  map: academy/midwest_town
+  lesson: academy.scenario.book2.training.course (Factory Frenzy)
+  query:
+    at:
+    - 1763.0
+    - 2340.0
+    radius: 120.0
+  slot:
+    index: 0
+    kind: academy_parking
+    source: scene parking_trigger_truck_trailer_large.sbd marker aca_0f007
+    center:
+    - 1750.818
+    - 2300.799
+    parked_yaw: 1.5708
+    length: 28.999
+    width: 7.505
+    size: from the game outline
+    opening_end: rear
+    polygon:
+    - - 1736.318
+      - 2304.552
+    - - 1736.318
+      - 2297.046
+    - - 1765.317
+      - 2297.046
+    - - 1765.317
+      - 2304.552
+  box_world:
+    opening:
+    - 1765.317
+    - 2300.799
+    into_yaw: 1.5708
+    corners:
+    - - 1765.317
+      - 2304.551
+    - - 1765.317
+      - 2297.046
+    - - 1736.318
+      - 2297.046
+    - - 1736.318
+      - 2304.551
+  yard_world:
+  - - 1734.318
+    - 2350.799
+  - - 1734.318
+    - 2275.799
+  - - 1805.317
+    - 2275.799
+  - - 1805.317
+    - 2350.799
+  cones_world:
+  - - 1765.317
+    - 2304.551
+  - - 1765.317
+    - 2297.046
+  - - 1755.651
+    - 2304.551
+  - - 1755.651
+    - 2297.046
+  - - 1745.984
+    - 2304.551
+  - - 1745.984
+    - 2297.046
+  - - 1736.318
+    - 2304.551
+  - - 1736.318
+    - 2297.046
+  start_world:
+    tractor_rear_axle:
+    - 1786.317
+    - 2332.799
+    tractor_yaw: -3.14159
+    variant: mirrored x1
+  obstacles:
+    count: 151
+    frame: world
+    by_source:
+      scene:sign: 68
+      map:curve: 73
+      map:model: 6
+      map:sign: 4
+  candidate_slots:
+  - index: 0
+    kind: academy_parking
+    center:
+    - 1750.82
+    - 2300.8
+    parked_yaw: 1.5708
+    source: scene parking_trigger_truck_trailer_large.sbd marker aca_0f007
+    distance: 41.1
+  counts:
+    obstacles_sign: 17
+    obstacles_curve: 328
+    obstacles_model: 39
+    slots_academy: 1
+    obstacles_scene_sign: 173
+    obstacles_scene_curve: 21
+    areas_scene: 3
+  notes:
+  - 'layout mirrored (box on the other side of the start): the base side had no collision-free
+    start'
+  caveats: Slots, obstacles and areas come from the game's map/prefab/model files
+    (ats_map). Spawn-point slots have nominal sizes; prefab-embedded buildings are
+    approximated by map polygons; painted lines are not in the data. Cones are virtual,
+    on the box side lines. Rig = base calibrated rig.

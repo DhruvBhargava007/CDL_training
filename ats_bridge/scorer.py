@@ -13,6 +13,19 @@ Rules (CLAUDE.md "The scenario", INTERFACES.md "Rules: recover first"); the same
   rules="terminate" (before 2026-11-25): boundary, cone and jackknife are failures (status "failed", caller
     reloads the previous checkpoint and calls resume()); pull-ups are counted only.
 
+Route mode (dock from anywhere, 2026-11-30): rows written by the deploy runners carry `cmd.route` (1 while the
+autopilot / tracker drives the route to the set-up pose, 0 after the handoff to the expert / coach). The first row
+with that column switches the scorer to route mode: C0 = wherever the attempt begins (its event logs the tractor
+pose), C1 = set-up done (the first row with cmd.route 0, whatever the spec's C1 type), C2 / C3 unchanged. While
+routing, direction changes are not pull-ups and only the hard-hitch rescue applies; encroachments and jackknife
+warnings still count. The time limit applies to the time after the set-up (result: setup_s, dock_time_s; time_s
+is the whole attempt). Rows without cmd.route (older logs) score exactly as before. A row whose cmd.route is
+missing (e.g. a driver stop() in between) keeps the current phase.
+
+Obstacles: a spec with `obstacles` (scenario frame; {type: rect, center: [x, z], yaw, half_length, half_width} or
+{type: circle, center: [x, z], radius}) counts touching one as an encroachment (detail "<body>:obstacle<i>"), and
+as a failure "cone" (detail "<body>:obstacle<i>", as lofisim.DockEnv) with rules="terminate".
+
 Conventions (see INTERFACES.md): everything is computed in the scenario frame. Body footprints are
 rectangles built from the config-event wheel and hook positions plus the YAML overhangs and widths
 (the SDK does not report body lengths). Paused frames advance neither time nor any state.
@@ -160,6 +173,60 @@ def box_lines(spec):
     return [("box_left", p(-w, 0), p(-w, D)), ("box_right", p(w, 0), p(w, D)), ("box_back", p(-w, D), p(w, D))]
 
 
+def body_overlaps_rect(body, cx, cz, yaw, hl2, hw2):
+    """Separating-axis test of the filled body rectangle against an oriented rectangle (lofisim yaw convention:
+    half_length along forward = (-sin yaw, -cos yaw), half_width along left). Touching counts."""
+    f1 = (-math.sin(body.yaw), -math.cos(body.yaw))
+    l1 = (-math.cos(body.yaw), math.sin(body.yaw))
+    f2 = (-math.sin(yaw), -math.cos(yaw))
+    l2 = (-math.cos(yaw), math.sin(yaw))
+    c1 = body.point(0, (body.front + body.rear) / 2)
+    hl1, hw1 = (body.rear - body.front) / 2, body.half
+    d = (cx - c1[0], cz - c1[1])
+    for ax in (f1, l1, f2, l2):
+        r1 = hl1 * abs(f1[0] * ax[0] + f1[1] * ax[1]) + hw1 * abs(l1[0] * ax[0] + l1[1] * ax[1])
+        r2 = hl2 * abs(f2[0] * ax[0] + f2[1] * ax[1]) + hw2 * abs(l2[0] * ax[0] + l2[1] * ax[1])
+        if abs(d[0] * ax[0] + d[1] * ax[1]) > r1 + r2:
+            return False
+    return True
+
+
+def scenario_obstacles(spec):
+    """spec `obstacles` (scenario frame) plus `obstacles_world` (ATS world frame, e.g. ats_map.scenario's game
+    obstacles) converted with world_origin, as lofisim.scenario.obstacles_of (pure Python here), plus the soft course
+    markers `soft_obstacles` / `soft_obstacles_world` (cones; lofisim ignores them, the scorer counts contact)."""
+    out = [dict(o) for o in (spec.get("obstacles") or []) + (spec.get("soft_obstacles") or [])]
+    o = spec.get("world_origin") or {}
+    world = (spec.get("obstacles_world") or []) + (spec.get("soft_obstacles_world") or [])
+    if world and None not in (o.get("x"), o.get("z"), o.get("yaw")):
+        ox, oz, oyaw = float(o["x"]), float(o["z"]), float(o["yaw"])
+        for ob in world:
+            x, z = to_local(ox, oz, oyaw, *map(float, ob["center"]))
+            q = dict(ob, center=[x, z])
+            if q.get("type", "rect") == "rect":
+                q["yaw"] = wrap(float(ob.get("yaw", 0.0)) - oyaw)
+            out.append(q)
+    return out
+
+
+def _reach(ob):
+    if ob.get("type", "rect") == "circle":
+        return float(ob["radius"])
+    return math.hypot(float(ob["half_length"]), float(ob["half_width"]))
+
+
+def body_touches_obstacle(body, ob):
+    """ob: a spec `obstacles` entry (rect or circle, scenario frame)."""
+    cx, cz = map(float, ob["center"])
+    kind = ob.get("type", "rect")
+    if kind == "circle":
+        return body.touches_circle(cx, cz, float(ob["radius"]))
+    if kind == "rect":
+        return body_overlaps_rect(body, cx, cz, float(ob.get("yaw", 0.0)), float(ob["half_length"]),
+                                  float(ob["half_width"]))
+    raise ScoringError(f"unknown obstacle type {kind!r}")
+
+
 def body_overlaps_segment(body, a, b):
     """Separating-axis test of the filled rectangle against a segment (touching counts)."""
     ax_f = (-math.sin(body.yaw), -math.cos(body.yaw))
@@ -219,6 +286,11 @@ class Scorer:
         self.frames = self.paused_frames = self.invalid_frames = 0
         self.final = self.start_error = None
         self.resets = 0
+        self.obstacles = scenario_obstacles(spec)  # obstacles_world too (game obstacles, deploy.auto)
+        self._ob_reach = [_reach(o) for o in self.obstacles]
+        self.route_mode = self.routing = False  # see "Route mode" above
+        self.setup_t = None
+        self.pose = None  # tractor rear axle (x, z, yaw, hitch), scenario frame, of the latest valid row
         self._clear()
 
     def _clear(self):
@@ -287,12 +359,17 @@ class Scorer:
         self.seg_t += dt
         self.prev = row
         events = []
+        rt = row.get("cmd.route")
+        if rt is not None:
+            self.route_mode, self.routing = True, bool(rt)
         bodies = self._bodies(row)
         if bodies is None:  # still loading, or no trailer: the clock runs but nothing can be judged
             self.invalid_frames += 1
             self.prev_xz, self.hold, self.was_ok = None, 0.0, False
         else:
             tractor, trailer = bodies
+            axle = tractor.point(0, self.rig.tractor_axle)
+            self.pose = [axle[0], axle[1], tractor.yaw, wrap(trailer.yaw - tractor.yaw)]
             v = self._speed(row, tractor, dt)
             self._pull_ups(v, dt, events)
             lat, depth = self.in_box(*trailer.point(0, trailer.rear))
@@ -310,14 +387,20 @@ class Scorer:
             fail = self._failure(tractor, trailer)
             if fail:
                 self._fail(*fail, events)
-                if self.t <= self.spec["failure"]["time_limit_s"]:
+                if self.timed_t() <= self.spec["failure"]["time_limit_s"]:
                     return events
             else:
                 self._checkpoints(trailer, v, dt, lat, depth, events)
-        if self.status != "done" and self.t > self.spec["failure"]["time_limit_s"]:
+        if self.status != "done" and self.timed_t() > self.spec["failure"]["time_limit_s"]:
             self._fail("timeout", None, events)
             self.status, self.outcome = "done", "timeout"
         return events
+
+    def timed_t(self):
+        """Time that counts towards the time limit: all of it, or (route mode) the time after the set-up."""
+        if not self.route_mode:
+            return self.t
+        return 0.0 if self.setup_t is None else self.t - self.setup_t
 
     # ---- recover-first rules
     def _penalty(self, reason, detail, events):
@@ -339,6 +422,13 @@ class Scorer:
             for line, a, c in self.lines:
                 if body_overlaps_segment(b, a, c):
                     return f"{name}:{line}"
+            bx, bz = b.point(0, (b.front + b.rear) / 2)
+            br = math.hypot((b.rear - b.front) / 2, b.half) + 0.01
+            for i, ob in enumerate(self.obstacles):
+                if math.dist((bx, bz), ob["center"]) > br + self._ob_reach[i]:
+                    continue
+                if body_touches_obstacle(b, ob):
+                    return f"{name}:obstacle{i}"
         return None
 
     def _recover(self, tractor, trailer, v, dt, lat, depth, events):
@@ -364,11 +454,11 @@ class Scorer:
         self._checkpoints(trailer, v, dt, lat, depth, events)
         if self.status == "done":
             return
-        if self.t >= ru["time_limit_s"] - 1e-4:  # as lofisim
+        if self.timed_t() >= ru["time_limit_s"] - 1e-4:  # as lofisim
             self._fail("timeout", None, events)
             self.status, self.outcome = "done", "timeout"
             return
-        why = ("hard_hitch" if hitch > ru["hard_hitch"] else
+        why = ("hard_hitch" if hitch > ru["hard_hitch"] else None if self.routing else
                "pullups" if self.seg_pull_ups >= ru["max_pullups_per_segment"] else
                "segment_time" if self.seg_t >= ru["max_segment_s"] - 1e-4 else None)
         if why:
@@ -402,6 +492,9 @@ class Scorer:
 
     def _pull_ups(self, v, dt, events):
         """Forward motion after reverse motion; needs MOVE_DIST of travel, so jitter and stops do not count."""
+        if self.routing:  # the route to the set-up is not part of the backing: no pull-ups
+            self.dir, self.run = 0, 0.0
+            return
         if abs(v) < MOVE_SPEED:
             return
         step = v * dt
@@ -426,6 +519,13 @@ class Scorer:
             for i, (cx, cz) in enumerate(self.spec["cones"]["positions"]):
                 if b.touches_circle(cx, cz, self.spec["cones"]["radius"]):
                     return "cone", f"{name}:cone{i}"
+            bx, bz = b.point(0, (b.front + b.rear) / 2)
+            br = math.hypot((b.rear - b.front) / 2, b.half) + 0.01
+            for i, ob in enumerate(self.obstacles):
+                if math.dist((bx, bz), ob["center"]) > br + self._ob_reach[i]:
+                    continue
+                if body_touches_obstacle(b, ob):
+                    return "cone", f"{name}:obstacle{i}"  # as lofisim.DockEnv (terminate)
         if abs(wrap(trailer.yaw - tractor.yaw)) > f["max_hitch"]:
             return "jackknife", None
         return None
@@ -445,6 +545,11 @@ class Scorer:
             self.passed += 1
             self.seg_pull_ups, self.seg_t = 0, 0.0
             e = {"kind": "checkpoint", "id": cid, "t": self.t}
+            if self.pose is not None and self.passed <= 1:  # C0: where the attempt began; C1: the set-up pose
+                e["pose"] = [round(v, 4) for v in self.pose]
+            if self.route_mode and self.passed == 1:
+                self.setup_t = self.t
+                self.dir, self.run = 0, 0.0
             self.checkpoints.append(e)
             events.append(e)
             dt = 0.0  # do not count this interval twice towards a hold
@@ -452,6 +557,8 @@ class Scorer:
 
     def _reached(self, c, trailer, v, dt, lat, depth):
         kind = c["type"]
+        if self.route_mode and self.passed == 0:  # C1 in route mode: the set-up is done (handoff)
+            return not self.routing
         if kind == "start":
             return True
         if kind == "trailer_swing":  # towards the dock; the wrong way does not count
@@ -476,12 +583,15 @@ class Scorer:
                 "checkpoints": self.checkpoints, "failures": self.failures, "pull_ups": self.pull_ups,
                 "resets": self.resets, "start_error": self.start_error, "final": self.final, "frames": self.frames,
                 "paused_frames": self.paused_frames, "invalid_frames": self.invalid_frames, "rules": self.rules,
+                "route_mode": self.route_mode, "setup_s": self.setup_t,
+                "dock_time_s": self.timed_t() if self.route_mode else self.t,
                 **({"penalties": self.penalties, "encroachments": self.encroachments, "jackknifes": self.jackknifes,
                     "rescues": self.rescues, "rescue_events": self.rescues_log, "score": self.score()}
                    if self.rules == "recover" else {})}
 
 
 NEEDED = ("wall_us", "paused_sim_us", "timer_restart", "paused", "truck.speed", "trailer.connected", "segment",
+          "cmd.route",
           *(f"{b}.world.placement.{k}" for b in ("truck", "trailer") for k in ("x", "z", "yaw")))
 
 

@@ -43,11 +43,13 @@ def test_expert_planner_docks_and_logs(tmp_path):
     assert [r["outcome"] for r in summary["results"]] == ["success", "success"]
     r = summary["results"][0]
     assert abs(r["final"]["lateral_m"]) <= 0.25 and r["failures"] == [] and r["rescues"] == 0
-    # attempt 2 started with a drive-back from the box to C0, not a quickload
-    st = summary["results"][1]["start_reset"]
-    assert st["status"] == "ok" and st["target"] == "C0" and st["legs"] >= 2 and st["error"]["pos_m"] <= 1.0
+    # attempt 2 started where attempt 1 ended (in the box) and routed to the set-up first: no drive-back, no
+    # quickload (dock from anywhere)
+    b = summary["results"][1]
+    assert b["route"]["plans"] and b["setup_s"] > 0 and b["route"]["handoff_error"]["pos_m"] <= 1.5
     t = pq.read_table(out / "attempt_001.parquet")
-    for c in ("cmd.steer", "cmd.aforward", "cmd.abackward", "cmd.want", "cmd.expert", "segment", "event"):
+    for c in ("cmd.steer", "cmd.aforward", "cmd.abackward", "cmd.want", "cmd.expert", "cmd.route", "segment",
+              "event"):
         assert c in t.column_names
     speed = t["truck.speed"].to_pylist()
     assert max(abs(v) for v in speed) < 1.6 and min(speed) < -0.5  # reversing at creep speed
@@ -132,9 +134,9 @@ def test_rescue_drives_back_to_checkpoint_and_attempt_finishes(tmp_path):
     assert r["outcome"] == "success" and r["rescues"] == 1
     assert r["rescue_events"][0]["reason"] == "hard_hitch" and r["rescue_events"][0]["to"] == "C1"
     assert [x["reason"] for x in r["penalties"]].count("jackknife") >= 1
-    (rp,) = r["repositions"]
-    assert rp["status"] == "ok" and rp["target"] == "C1" and rp["error"]["pos_m"] <= 1.0
-    assert r["score"]["total"] >= 1 and r["start_reset"]["status"] == "ok"
+    (rp,) = r["repositions"]  # the route drive-back to the set-up pose (C1 is the set-up in route mode)
+    assert rp["status"] == "ok" and "C1" in rp["target"] and rp["error"]["pos_m"] <= 1.5
+    assert r["score"]["total"] >= 1
     t = pq.read_table(outdir(tmp_path, "expert") / "attempt_001.parquet")
     rows = t.select(["segment", "phase", "truck.speed"]).to_pylist()
     rep = [x for x in rows if x["phase"] == "reposition"]
@@ -151,7 +153,8 @@ def test_quickload_reset_is_opt_in(tmp_path):
     assert expert.main(args, show=quiet) == 0
     s = json.loads((outdir(tmp_path, "expert") / "summary.json").read_text())
     assert [r["outcome"] for r in s["results"]] == ["success", "success"]
-    assert all(r["start_reset"] is None for r in s["results"]) and s["results"][0]["reset_policy"] == "quickload"
+    assert s["results"][0]["reset_policy"] == "quickload"
+    assert all(r["setup_s"] == pytest.approx(0.0, abs=0.5) for r in s["results"])  # quickloaded at the set-up
 
 
 def test_ctrl_c_brakes_and_parks(tmp_path):
@@ -290,6 +293,30 @@ def test_drive_back_in_fake_ats(rig):
         assert r["status"] == "ok", (name, r)
         assert r["error"]["pos_m"] <= 1.0 and abs(r["error"]["yaw_deg"]) <= 5 and abs(r["error"]["hitch_deg"]) <= 5
         assert r["plan"]["feasible"] and r["legs"] <= 8
+
+
+def test_legacy_driveback_flag(tmp_path):
+    """--driveback legacy keeps the old deploy.reposition drive-back for rescues."""
+    from deploy.ats_driver import truck_state
+    from deploy.fake_ats import FakeATS
+    from deploy.virtual import anchor
+    w = FakeATS()
+    p = tmp_path / "anchored.yaml"
+    spec = anchor(load_scenario(BASE), truck_state(w.tel.row, w.tel.configs), w.tel.configs, "test")
+    spec["rescue"]["hard_hitch"] = 0.85
+    spec["failure"]["max_hitch"] = 0.8
+    p.write_text(yaml.safe_dump(spec))
+    load, real, _state = planner_with_fault(stop_hitch=spec["failure"]["max_hitch"])
+    expert.load_expert = load
+    try:
+        args = ["--scenario", str(p), "--sim", "--yard-confirmed", "--out", str(tmp_path / "out"), "--driveback",
+                "legacy"]
+        assert expert.main(args, show=quiet) == 0
+    finally:
+        expert.load_expert = real
+    r = json.loads((outdir(tmp_path, "expert") / "attempt_001.json").read_text())
+    (rp,) = r["repositions"]
+    assert r["rescues"] == 1 and rp["target"] == "C1" and "plan" in rp and rp["status"] == "ok"
 
 
 def test_drive_back_gives_up_with_clear_status(tmp_path):

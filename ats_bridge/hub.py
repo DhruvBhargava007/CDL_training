@@ -4,6 +4,8 @@ connect to it. The hub holds the one upstream connection (127.0.0.1:45890) and r
 plugin does. ats_bridge.client.stream() uses the hub automatically when it is running.
 
     python -m ats_bridge.hub            (the live map starts it for you)
+
+Ports follow CDL_PORT_BASE / CDL_TELEMETRY_PORT / CDL_HUB_PORT (ats_bridge.ports), e.g. for deploy.fake_server.
 """
 import json
 import queue
@@ -12,14 +14,24 @@ import sys
 import threading
 import time
 
-UPSTREAM = ("127.0.0.1", 45890)
-HUB = ("127.0.0.1", 45892)
+from . import ports
+
+UPSTREAM = ("127.0.0.1", ports.TELEMETRY)  # defaults; the live values come from upstream_addr() / hub_addr()
+HUB = ("127.0.0.1", ports.HUB)
 CLIENT_QUEUE = 2000  # lines; a client that falls this far behind is dropped
 
 
+def upstream_addr():
+    return ("127.0.0.1", ports.telemetry_port())
+
+
+def hub_addr():
+    return ("127.0.0.1", ports.hub_port())
+
+
 class Hub:
-    def __init__(self, upstream=UPSTREAM, listen=HUB, log=print):
-        self.upstream, self.listen, self.log = upstream, listen, log
+    def __init__(self, upstream=None, listen=None, log=print):
+        self.upstream, self.listen, self.log = upstream or upstream_addr(), listen or hub_addr(), log
         self.lock = threading.Lock()
         self.clients: list[queue.Queue] = []
         self.hello: bytes | None = None
@@ -114,9 +126,9 @@ class Hub:
                     self.clients.remove(q)
 
 
-def running(addr=HUB) -> bool:
+def running(addr=None) -> bool:
     try:
-        socket.create_connection(addr, timeout=0.2).close()
+        socket.create_connection(addr or hub_addr(), timeout=0.2).close()
         return True
     except OSError:
         return False
@@ -127,9 +139,9 @@ def main(argv=None):
     try:
         lst = hub.bind()
     except OSError:
-        print(f"hub: port {HUB[1]} in use (already running?)")
+        print(f"hub: port {hub.listen[1]} in use (already running?)")
         return 0
-    print(f"hub: serving telemetry on {HUB[1]}")
+    print(f"hub: serving telemetry from {hub.upstream[1]} on {hub.listen[1]}")
     try:
         hub.serve(lst)
     except KeyboardInterrupt:

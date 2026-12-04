@@ -1,0 +1,333 @@
+# Map-derived scenario from alley_dock_v1_vnl56 by ats_map.scenario (slot 7: unload_medium, prefab ut_general_warehouse_big). Geometry comes from the game files: regenerate rather than edit.
+name: alley_dock_v1_vnl56_map_council_bluffs_whs
+version: 3
+status: map
+world_origin:
+  x: 2182.5838804245004
+  z: -13890.924053192139
+  yaw: 1.570796326794877
+rig:
+  tractor:
+    L1: 5.633
+    hitch_offset: 0.272
+    front_overhang: 1.4
+    rear_overhang: 1.0
+    width: 2.6
+  trailer:
+    L2: 11.065
+    front_overhang: 0.9
+    rear_overhang: 3.05
+    width: 2.6
+  max_steer: 0.698
+  calibrated: true
+yard:
+  polygon:
+  - - 50.0
+    - -20.0
+  - - -25.0
+    - -20.0
+  - - -25.0
+    - 21.98
+  - - 50.0
+    - 21.98
+box:
+  opening_center:
+  - 0
+  - 0
+  into_yaw: 0.0
+  width: 3.7
+  depth: 18.0
+cones:
+  radius: 0.2
+  positions:
+  - - -1.85
+    - 0.0
+  - - 1.85
+    - 0.0
+  - - -1.85
+    - -6.0
+  - - 1.85
+    - -6.0
+  - - -1.85
+    - -12.0
+  - - 1.85
+    - -12.0
+  - - -1.85
+    - -18.0
+  - - 1.85
+    - -18.0
+start:
+  tractor_rear_axle:
+  - 25.6
+  - 16.8
+  tractor_yaw: -1.5707963267948966
+  hitch: 0.0
+checkpoints:
+  C0:
+    type: start
+  C1:
+    type: trailer_swing
+    min_yaw_change: 0.7853981633974483
+  C2:
+    type: trailer_rear_in_box
+    min_depth: 0.5
+  C3:
+    type: final_stop
+    min_depth: 16.5
+    max_lateral: 0.25
+    max_heading: 0.0873
+    max_speed: 0.05
+    hold_s: 1.0
+failure:
+  max_hitch: 1.0471975511965976
+  time_limit_s: 300.0
+penalties:
+  pullup: 1
+  encroachment: 1
+  jackknife: 1
+  final_lateral_per_m: 2.0
+  final_heading_per_rad: 5.0
+rescue:
+  max_pullups_per_segment: 4
+  max_segment_s: 180.0
+  hard_hitch: 1.3962634015954636
+hard_stop:
+  yard_margin: 5.0
+obstacles_world:
+- type: rect
+  center:
+  - 2178.189
+  - -13871.531
+  yaw: -0.0
+  half_length: 0.437
+  half_width: 0.953
+- type: circle
+  center:
+  - 2163.742
+  - -13866.269
+  radius: 0.225
+- type: circle
+  center:
+  - 2163.742
+  - -13921.144
+  radius: 0.225
+- type: circle
+  center:
+  - 2175.611
+  - -13923.714
+  radius: 0.265
+- type: rect
+  center:
+  - 2207.497
+  - -13894.112
+  yaw: -3.13226
+  half_length: 7.147
+  half_width: 2.408
+- type: rect
+  center:
+  - 2182.973
+  - -13923.711
+  yaw: -0.0
+  half_length: 0.534
+  half_width: 0.215
+- type: rect
+  center:
+  - 2143.185
+  - -13906.57
+  yaw: -0.0
+  half_length: 49.445
+  half_width: 20.021
+- type: rect
+  center:
+  - 2209.612
+  - -13904.31
+  yaw: 1.5708
+  half_length: 1.546
+  half_width: 5.014
+- type: rect
+  center:
+  - 2207.75
+  - -13925.617
+  yaw: -0.0
+  half_length: 0.51
+  half_width: 2.5
+- type: rect
+  center:
+  - 2207.439
+  - -13936.976
+  yaw: 1.5708
+  half_length: 2.621
+  half_width: 11.404
+map_source:
+  base: alley_dock_v1_vnl56
+  base_version: 3
+  generated_at: '20261130_135533'
+  game_version: 1.62.2.2
+  map: usa
+  lesson: null
+  query:
+    at:
+    - 2185.0
+    - -13890.0
+    radius: 110.0
+  slot:
+    index: 7
+    kind: unload_medium
+    source: prefab ut_general_warehouse_big
+    center:
+    - 2173.584
+    - -13890.924
+    parked_yaw: -1.5708
+    length: 18.0
+    width: 3.7
+    size: nominal (spawn point has no size)
+    opening_end: front
+    polygon:
+    - - 2182.584
+      - -13892.774
+    - - 2182.584
+      - -13889.074
+    - - 2164.584
+      - -13889.074
+    - - 2164.584
+      - -13892.774
+  box_world:
+    opening:
+    - 2182.584
+    - -13890.924
+    into_yaw: 1.5708
+    corners:
+    - - 2182.584
+      - -13889.074
+    - - 2182.584
+      - -13892.774
+    - - 2164.584
+      - -13892.774
+    - - 2164.584
+      - -13889.074
+  yard_world:
+  - - 2162.584
+    - -13940.924
+  - - 2162.584
+    - -13865.924
+  - - 2204.564
+    - -13865.924
+  - - 2204.564
+    - -13940.924
+  cones_world:
+  - - 2182.584
+    - -13889.074
+  - - 2182.584
+    - -13892.774
+  - - 2176.584
+    - -13889.074
+  - - 2176.584
+    - -13892.774
+  - - 2170.584
+    - -13889.074
+  - - 2170.584
+    - -13892.774
+  - - 2164.584
+    - -13889.074
+  - - 2164.584
+    - -13892.774
+  start_world:
+    tractor_rear_axle:
+    - 2199.384
+    - -13916.524
+    tractor_yaw: -0.0
+    variant: base x0.8
+  obstacles:
+    count: 10
+    frame: world
+    by_source:
+      map:sign: 5
+      map:model: 4
+      prefab:map: 1
+  candidate_slots:
+  - index: 0
+    kind: unload_hard
+    center:
+    - 2173.58
+    - -13874.56
+    parked_yaw: -1.5708
+    source: prefab ut_general_warehouse_big
+    distance: 19.2
+  - index: 1
+    kind: unload_easy
+    center:
+    - 2201.14
+    - -13897.32
+    parked_yaw: -0.0
+    source: prefab ut_general_warehouse_big
+    distance: 17.7
+  - index: 2
+    kind: trailer_pos
+    center:
+    - 2173.58
+    - -13933.36
+    parked_yaw: -1.5708
+    source: prefab ut_general_warehouse_big
+    distance: 44.8
+  - index: 3
+    kind: trailer_pos
+    center:
+    - 2173.58
+    - -13943.12
+    parked_yaw: -1.5708
+    source: prefab ut_general_warehouse_big
+    distance: 54.3
+  - index: 4
+    kind: trailer_pos
+    center:
+    - 2173.58
+    - -13952.88
+    parked_yaw: -1.5708
+    source: prefab ut_general_warehouse_big
+    distance: 63.9
+  - index: 5
+    kind: long_trailer_pos
+    center:
+    - 2135.23
+    - -13960.36
+    parked_yaw: -1.5708
+    source: prefab ut_general_warehouse_big
+    distance: 86.2
+  - index: 6
+    kind: long_trailer_pos
+    center:
+    - 2135.23
+    - -13966.11
+    parked_yaw: -1.5708
+    source: prefab ut_general_warehouse_big
+    distance: 90.9
+  - index: 7
+    kind: unload_medium
+    center:
+    - 2173.58
+    - -13890.92
+    parked_yaw: -1.5708
+    source: prefab ut_general_warehouse_big
+    distance: 11.5
+  - index: 8
+    kind: unload_medium
+    center:
+    - 2173.58
+    - -13895.8
+    parked_yaw: -1.5708
+    source: prefab ut_general_warehouse_big
+    distance: 12.8
+  counts:
+    slots_prefab: 9
+    areas_dark: 5
+    obstacles_prefab_polygon: 5
+    areas_light: 2
+    obstacles_sign: 19
+    obstacles_model: 38
+    obstacles_curve: 104
+  notes:
+  - yard clipped to the paved light area of prefab ut_general_warehouse_big
+  caveats: Slots, obstacles and areas come from the game's map/prefab/model files
+    (ats_map). Spawn-point slots have nominal sizes; prefab-embedded buildings are
+    approximated by map polygons; painted lines are not in the data. Cones are virtual,
+    on the box side lines. Rig = base calibrated rig.
