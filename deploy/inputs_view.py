@@ -11,6 +11,7 @@ is blended with the route tracker), AUTOPILOT · driving back (rescue drive-back
 import argparse
 import collections
 import json
+import os
 import socket
 import time
 import tkinter as tk
@@ -160,7 +161,8 @@ def main(argv=None):
     ap.add_argument("--no-top", action="store_true", help="do not keep the window on top")
     a = ap.parse_args(argv)
     root = tk.Tk()
-    root.title("CDL coach: human vs machine")
+    tag = f" [fake game {os.environ['CDL_PORT_BASE']}]" if os.environ.get("CDL_PORT_BASE") else ""
+    root.title(f"CDL coach: human vs machine{tag}")
     root.geometry(a.geometry)
     if not a.no_top:
         root.attributes("-topmost", True)

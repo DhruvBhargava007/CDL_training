@@ -1,6 +1,6 @@
 # Project status: done, in progress, and left
 
-Last updated 2026-12-02. Update this file whenever an item changes state. Numbers are from simulation (lofisim) or the
+Last updated 2026-12-03. Update this file whenever an item changes state. Numbers are from simulation (lofisim) or the
 fake game (`deploy.fake_server`) unless they say ATS. Nothing below has been tried with real learners.
 
 ## Done
@@ -25,6 +25,28 @@ fake game (`deploy.fake_server`) unless they say ATS. Nothing below has been tri
 | Precise handoff (final approach in the route follower, `deploy/route_drive.py`) | ≤0.15 m / ≤1° yaw / ≤1° hitch | ✅ p95 0.09 m / 1.9° / 1.9° (20 starts); yaw/hitch above 1° are accepted up to 2° (stricter redo cost 4× the set-up time) | Measure in ATS |
 | Council Bluffs slot 7 through `deploy.auto` | docks | ✅ in the fake game after the steer-rate fix: 2/2 (earlier time-outs came from the fake's too-slow steering) | Try in ATS; set-up takes ~520 s (planner retries in the tight lot) |
 | Factory Frenzy through `deploy.auto` | docks | ✅ docked end to end with v3_1 (308 s, 1 pull-up, 0 rescues) | — |
+
+## ATS session 2026-12-03 (Factory Frenzy, expert_v3_1)
+- **Docked in ATS: success in 99.6 s, 0 pull-ups, 0 encroachments, 0 rescues** at `--creep 0.5`, started from wherever
+  the truck stood (scenario start = the current pose, no set-up drive). Log: `data/deploy/expert_20261203_195300/`.
+- **At the default 1 m/s creep it looped** from a nearby start (simulation: 99.6% success): the trailer overshot on
+  every re-back (hitch about -30° → +27°), every entry was misaligned, and it made 4 identical pull-ups 34 s apart
+  (stopped by hand). Cause: ATS's slow rate-steering (about 3 s lock to lock) against an expert that swings full
+  lock. lofisim's steering lag is too optimistic for ATS at 1 m/s. **Next:** calibrate lofisim's steering lag/rate
+  against this log and the earlier ATS runs, then re-check 1 m/s; until then use `--creep 0.5` in ATS.
+- **Problems found on the way:**
+  - The lesson spawn was 122 m from the dock, past the default 120 m pickup radius (`--radius 160` needed).
+  - The academy dock's yard is only a fallback 75 × 71 m box (no paved area in the map data). A start with the
+    rig outside it gets "no route".
+  - The runner's route planning gives up after 15 s (`RouteDriveConfig.plan_timeout`) even where `deploy.auto`
+    found a route in 29 s.
+  - Runs abort with "game is not polling this device" whenever ATS is not the front window (e.g. while typing in
+    the terminal). ATS has no setting to read input in the background: neither `config.cfg` nor the game binary
+    has one.
+  - Cones are soft markers: the planned route and set-up pose cross the course's cone rows, and the expert does
+    not see cones.
+- **Tooling:** `CDL_MAP_GEOMETRY` places the live map window, and windows on the fake game are titled
+  `[fake game <port>]`.
 
 ## Resolved 2026-12-02 (from the 2026-12-01 in-flight list)
 - **Precise handoff:** p95 0.09 m / 1.9° / 1.9° (`deploy/route_drive.py` PrecisionApproach, `deploy/handoff_stats.py`,
@@ -66,7 +88,7 @@ Software, no game needed:
 Needs ATS (on this Mac):
 - [ ] Run `deploy.auto --roam` live: check map pickup against the screen (obstacles complete? slot where expected?).
 - [ ] `--from-telemetry` path of `ats_map.scenario` (never run live).
-- [ ] Expert v3_1 + route phase in ATS; compare handoff error and steering response with the fake game.
+- [ ] Expert v3_1 in ATS: ✅ docked from the current pose at 0.5 m/s (2026-12-03); still to do: the route phase + precise handoff in ATS, and 1 m/s after the steering-lag calibration.
 - [ ] Coached run with a person on the arrow keys, inputs window recorded.
 - [ ] Earlier open item: the coached-run drive-back jackknife (Nov) — re-check with the new route-based rescue.
 

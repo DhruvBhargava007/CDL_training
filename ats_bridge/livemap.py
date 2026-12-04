@@ -356,7 +356,8 @@ def run_ui(state: State, top=True):
 
     plt.rcParams["toolbar"] = "None"
     fig, ax = plt.subplots(figsize=(5.2, 5.6))
-    fig.canvas.manager.set_window_title(f"CDL live map: {state.spec['name']}")
+    tag = f" [fake game {os.environ['CDL_PORT_BASE']}]" if os.environ.get("CDL_PORT_BASE") else ""
+    fig.canvas.manager.set_window_title(f"CDL live map{tag}: {state.spec['name']}")
     fig.subplots_adjust(left=0.02, right=0.98, top=0.83, bottom=0.02)
     draw_static(ax, state.spec)
     tractor = Polygon([[0, 0]] * 4, closed=True, fc="#4a90d9", ec="k", lw=0.8, zorder=5)
@@ -370,7 +371,7 @@ def run_ui(state: State, top=True):
         try:
             w = fig.canvas.manager.window
             w.attributes("-topmost", True)
-            w.geometry("+20+40")
+            w.geometry(os.environ.get("CDL_MAP_GEOMETRY", "+20+40"))  # Tk WxH+X+Y, e.g. to place two maps
         except Exception as e:  # noqa: BLE001 - window-manager niceties only
             print(f"livemap: could not keep the window on top ({e})")
 
